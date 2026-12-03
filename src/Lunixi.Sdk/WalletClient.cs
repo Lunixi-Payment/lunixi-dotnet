@@ -16,13 +16,24 @@ namespace Lunixi;
 /// TRY). A call that moves money for an end user names that end user (<c>endUserId</c>, <c>buyerEndUserId</c>). Methods
 /// return the envelope's <c>data</c>; lists return <see cref="LunixiPage"/>.
 /// </para>
+/// <para>
+/// Customer sessions: <see cref="CustomerSessions"/> opens a merchant-vouched session for an end user created with
+/// <c>customerContact</c> (permission <c>wallet:customer-session:create</c>); <see cref="Portal"/> then calls the customer's
+/// own portal routes with that session.
+/// </para>
 /// </summary>
 public sealed class WalletClient
 {
+    private readonly LunixiClient client;
     private readonly WalletInvoker invoker;
+    private readonly WalletCustomerTokens tokens;
     internal WalletClient(LunixiClient client)
     {
+        this.client = client;
         invoker = new WalletInvoker(client);
+        CustomerSessions = new WalletCustomerSessionsClient(invoker);
+        // One refresher per client: the single-flight lock is per customer across every portal client this client hands out.
+        tokens = new WalletCustomerTokens(CustomerSessions, client.Clock);
         Programs = new WalletProgramsClient(invoker); EndUsers = new WalletEndUsersClient(invoker);
         Wallets = new WalletAccountsClient(invoker); Deposits = new WalletDepositsClient(invoker);
         Corporate = new WalletCorporateClient(invoker); Fees = new WalletFeesClient(invoker);
@@ -57,6 +68,21 @@ public sealed class WalletClient
     public WalletQrClient Qr { get; }
     /// <summary>Bulk payouts (maker-checker).</summary>
     public WalletBulkPayoutsClient BulkPayouts { get; }
+    /// <summary>Merchant-vouched customer sessions: start, resend, complete, refresh and revoke.</summary>
+    public WalletCustomerSessionsClient CustomerSessions { get; }
+
+    /// <summary>
+    /// The customer's own portal routes (<c>/api/portal/v1/wallet/me/*</c>) with a merchant-vouched session. Every call carries
+    /// <c>Authorization: Bearer &lt;accessToken&gt;</c> and the Ed25519 signature of this client's key (the key that opened the
+    /// session). <paramref name="customerKey"/> names the customer in <paramref name="tokenStore"/> (for example
+    /// <c>programId + ":" + externalCustomerId</c>, at most 512 characters); the access token is refreshed when it expires within
+    /// <paramref name="refreshSkewSeconds"/> (0-600) or the gateway reports it expired, one refresh at a time per customer.
+    /// <paramref name="endUserIp"/> (the customer's IP as your server saw it, IPv4 or IPv6) is sent on every portal call as
+    /// <c>X-Lunixi-End-User-Ip</c>, a signal only (3-D Secure, fraud).
+    /// </summary>
+    public WalletPortalClient Portal(string customerKey, IWalletCustomerTokenStore tokenStore, int refreshSkewSeconds = WalletPortalClient.DefaultRefreshSkewSeconds,
+        string? endUserIp = null)
+        => new(client, tokens, customerKey, tokenStore, refreshSkewSeconds, endUserIp);
 
     /// <summary>Checks the key reaches the wallet (signature, product and a wallet management permission).</summary>
     public async Task<JsonElement> PingAsync(CancellationToken cancellationToken = default)
@@ -89,7 +115,10 @@ public sealed class WalletEndUsersClient
 
     /// <summary>
     /// Creates an end user and their default wallet: <c>{ programId, accountType, phone, externalCustomerId?, kycRef?,
-    /// kycLevelCache?, displayName?, corporateAccountId?, defaultCurrency? }</c>.
+    /// kycLevelCache?, displayName?, corporateAccountId?, defaultCurrency?, customerContact? }</c>. <c>customerContact: { email }</c>
+    /// pins the address the customer session code goes to (it cannot be changed through the API later; another address is 409
+    /// <c>WALLET_CUSTOMER_CONTACT_PINNED</c>); it requires <c>externalCustomerId</c> and <c>accountType</c> PERSONAL, and the
+    /// answer then adds <c>customerContact</c> and <c>enrollment</c> (<see cref="WalletCustomerEnrollmentStatuses"/>).
     /// </summary>
     public Task<JsonElement> CreateAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
         => invoker.DataAsync("createEndUser", null, request, null, idempotencyKey, cancellationToken);
@@ -509,14 +538,23 @@ internal sealed class WalletInvoker
         return DataAsync(routeName, Ids(("operationId", id)), body, null, idempotencyKey, cancellationToken);
     }
 
+    /// <summary>
+    /// <paramref name="call"/> and <paramref name="retry"/> are the transport switches of the customer session routes (no 401
+    /// re-authentication, single send, <c>X-Lunixi-End-User-Ip</c>).
+    /// </summary>
     internal Task<LunixiResponse> SendAsync(string routeName, IReadOnlyDictionary<string, string?>? ids, object? body,
-        IReadOnlyDictionary<string, object?>? query, string? idempotencyKey, CancellationToken cancellationToken)
+        IReadOnlyDictionary<string, object?>? query, string? idempotencyKey, CancellationToken cancellationToken, LunixiCallOptions? call = null,
+        bool retry = true)
     {
         var route = WalletRoutes.All[routeName];
-        var path = RouteRequest.FillPath(route, ids) + RouteRequest.Query(query, route.Query, routeName);
-        var payload = Payload(routeName, route, body);
+        WalletRoutes.FieldRules.TryGetValue(routeName, out var rules);
+        IReadOnlyDictionary<string, object?>? filters = query is not null && (rules is not null || route.RequiredQuery.Count > 0)
+            ? WalletFieldRules.Query(routeName, route, rules, query)
+            : query;
+        var path = RouteRequest.FillPath(route, ids) + RouteRequest.Query(filters, route.Query, routeName);
+        var payload = Payload(routeName, route, body, rules);
         var key = RouteRequest.Key(route, idempotencyKey, routeName);
-        return client.SendCoreAsync(route.HttpMethod, path, payload, key, true, WalletRoutes.IdempotencyKeyMaxLength, cancellationToken);
+        return client.SendCoreAsync(route.HttpMethod, path, payload, key, true, WalletRoutes.IdempotencyKeyMaxLength, cancellationToken, retry, null, call);
     }
 
     internal Task<LunixiBinaryResponse> BinaryAsync(string routeName, IReadOnlyDictionary<string, string?> ids, IReadOnlyDictionary<string, object?> query,
@@ -528,19 +566,43 @@ internal sealed class WalletInvoker
     }
 
     /// <summary>The checked body of a route with body fields; a body for any other route is an error.</summary>
-    private static JsonObject? Payload(string routeName, LunixiRoute route, object? body)
+    private static JsonObject? Payload(string routeName, LunixiRoute route, object? body, IReadOnlyDictionary<string, WalletFieldRule>? rules)
     {
-        if (route.Method == "GET" || !route.HasBody)
+        if (route.Method is "GET" or "DELETE" || !route.HasBody)
         {
             if (body is not null) throw new LunixiConfigurationException($"{routeName} takes no body.");
             return null;
         }
         var plain = RouteRequest.Fields(RouteRequest.ObjectOf(body, routeName + " body"), route.Required, route.Optional, route.AnyOf, routeName);
+        WalletFieldRules.Body(routeName, rules, plain);
         foreach (var field in WalletRoutes.AmountFields)
             if (plain.ContainsKey(field)) CheckAmount(plain[field], $"{routeName}.{field}");
         if (WalletRoutes.NestedFields.TryGetValue(routeName, out var nested))
             plain[nested.Field] = Rows(plain[nested.Field], nested, $"{routeName}.{nested.Field}");
+        if (plain.ContainsKey("customerContact")) plain["customerContact"] = CustomerContact(routeName, plain);
         return plain;
+    }
+
+    /// <summary>
+    /// <c>customerContact: { email }</c> pins the address the customer session code goes to. Only <c>email</c> (trimmed, at most
+    /// 160 characters, an e-mail address), with <c>externalCustomerId</c> and <c>accountType</c> PERSONAL (the gateway answers
+    /// 400 <c>WALLET_VALIDATION</c> otherwise).
+    /// </summary>
+    private static JsonObject CustomerContact(string routeName, JsonObject plain)
+    {
+        if (plain["customerContact"] is not JsonObject contact) throw new LunixiConfigurationException($"{routeName}.customerContact must be an object.");
+        var fields = RouteRequest.Compact((JsonObject)contact.DeepClone());
+        var unknown = fields.Select(property => property.Key).Where(name => !WalletCustomerSessionFormats.CustomerContactFields.Contains(name)).ToArray();
+        if (unknown.Length > 0)
+            throw new LunixiConfigurationException($"{routeName}.customerContact does not accept {string.Join(", ", unknown)} (only email).");
+        var email = RouteRequest.Text(fields["email"])?.Trim() ?? "";
+        if (email.Length == 0 || email.Length > WalletCustomerSessionFormats.CustomerContactEmailMaxLength || !WalletCustomerSessionFormats.Email.IsMatch(email))
+            throw new LunixiConfigurationException($"{routeName}.customerContact.email must be an e-mail address of at most {WalletCustomerSessionFormats.CustomerContactEmailMaxLength} characters.");
+        if (string.IsNullOrWhiteSpace(RouteRequest.Text(plain["externalCustomerId"])))
+            throw new LunixiConfigurationException($"{routeName} requires externalCustomerId with customerContact.");
+        if (RouteRequest.Text(plain["accountType"]) != WalletAccountTypes.Personal)
+            throw new LunixiConfigurationException($"{routeName} takes customerContact only with accountType PERSONAL.");
+        return new JsonObject { ["email"] = email };
     }
 
     private static JsonArray Rows(JsonNode? value, LunixiNestedFields spec, string label)
@@ -559,7 +621,7 @@ internal sealed class WalletInvoker
     }
 
     /// <summary>Minor units only: a digit string of at most 18 digits, positive and canonical. A number or decimal is refused, never rounded.</summary>
-    private static void CheckAmount(JsonNode? value, string label)
+    internal static void CheckAmount(JsonNode? value, string label)
     {
         var text = RouteRequest.Text(value);
         var valid = text is not null && Amount.IsMatch(text);

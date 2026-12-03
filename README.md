@@ -108,6 +108,8 @@ var released = await lunixi.Payments.VoidAsync(paymentId, persistedVoidKey);
 var methods = await lunixi.Payments.ListMethodsAsync();
 ```
 
+`RefundToWalletAsync(paymentId, new { amount = "1500", customerId = "cust_10241" }, persistedKey)` refunds a captured LIVE payment to the buyer's wallet in your wallet program instead of the card (`POST /api/v1/payments/{id}/refund-to-wallet`, permission `payment:refund-to-wallet`, signed, key required). Leave `amount` out to refund the remaining amount; `customerId` (your own id of the buyer) is a STRONG match, without it only the order's phone is tried (WEAK); `programId` when you run several programs. No wallet user found → the refund goes to the card; marketplace / split payments are refused. `RefundToWalletEligibilityAsync(paymentId, new { customerId })` (`…/eligibility`, read-only, no key) answers `eligible`, `matchedBy`, `matchStrength`, `maskedTarget`, `defaultDestination` (`CARD`) and `reason`. Other fields are refused before sending (`RefundToWallet.Fields`, `EligibilityFields`). A payment paid with the wallet is refunded with `RefundAsync` and only in full (`RefundToWallet.WalletPartialRefundUnsupported`).
+
 `ListMethodsAsync("MOBILE_BILLING")` narrows the list to one method (`QR` is sent as `QR_CODE`). Each method lists its providers and the `inputFields` to send; always read the provider code from this response.
 
 ### Payments with any method
@@ -228,6 +230,41 @@ await lunixi.Wallet.Transfers.CompleteW2WAsync(started.GetProperty("operationId"
 ```
 
 `lunixi.Wallet` covers the wallet's merchant routes through sub-clients: `Programs`, `EndUsers`, `Wallets`, `Deposits`, `Corporate`, `Fees`, `Transfers`, `Withdrawals`, `Operations`, `Topups`, `Payments`, `Qr` and `BulkPayouts`, plus `PingAsync`. Every call is signed, reads included. Each call is checked against `WalletRoutes` (method, path, key rule, body and query fields) before anything is sent: an unknown field or filter, a missing required field, an amount that is not a minor-unit digit string (`"12550"` is 125.50 TRY; numbers and decimals are refused, never rounded) or a missing `Idempotency-Key` on a route that requires one throws `LunixiConfigurationException`. Money moves in two steps: `Initiate…` reserves the limit and returns `operationId`, `integrityHash` and `nonce`; `Complete…` commits it and puts `operationId` into the body itself. Methods return the envelope's `data` as a `JsonElement`; lists return `LunixiPage` (`Items`, `HasMore`, `NextCursor`) and `IterateAsync` walks every page. `Qr.ImageAsync(qrId, WalletQrImageFormats.Png, 8)` returns the image as `LunixiBinaryResponse`.
+
+### Wallet customer session and portal
+
+An end user created with `customerContact: { email }` (with `externalCustomerId` and `accountType` PERSONAL) can be signed in by your server without a wallet password on first activation; the code goes to the pinned contact over the channel the platform picks.
+
+```csharp
+var started = await lunixi.Wallet.CustomerSessions.StartAsync(new
+{
+    programId, externalCustomerId = "customer-1", clientInstanceId = installationId, clientLabel = "Mağaza: example.com", locale = "tr",
+}, persistedStartKey, endUserIp: customerIp);
+var issued = await lunixi.Wallet.CustomerSessions.CompleteAsync(new
+{
+    programId, externalCustomerId = "customer-1", clientInstanceId = installationId,
+    challengeId = started.GetProperty("challengeId").GetString(), code, newPassword,
+});
+
+var portal = lunixi.Wallet.Portal($"{programId}:customer-1", tokenStore); // your encrypted IWalletCustomerTokenStore
+await portal.SaveSessionAsync(issued);
+var balances = await portal.GetBalancesAsync();
+```
+
+The five customer session calls are sent once (no retry after a transport error or a 5xx; a 401 is never answered by sending again). Portal calls (`WalletPortalRoutes`) carry `Authorization: Bearer <accessToken>` and the signature of the same key; the token is refreshed before it expires and after a 401 `AUTH_CUSTOMER_SESSION_INVALID`, one refresh at a time per customer (implement `IWalletCustomerTokenLock` when several processes share the store). `WalletCustomerSessionException.SessionEnded` means the stored tokens are deleted and the customer has to start a new session; `WalletCustomerSessionBindingException` keeps them. `RevokeAsync` ends this installation's access (not on logout; use `ForgetSessionAsync` for that).
+
+The customer can change the wallet's e-mail address (where the codes go) with the wallet password and a code to each address; completion ends the customer's sessions (the stored tokens are deleted, the customer signs in again). Pass the customer's IP when you create the portal client for a request: it is sent on every portal call as `X-Lunixi-End-User-Ip` (a signal for 3-D Secure and fraud checks, not signed).
+
+```csharp
+var portal = lunixi.Wallet.Portal($"{programId}:customer-1", tokenStore, endUserIp: httpContext.Connection.RemoteIpAddress?.ToString());
+var change = await portal.StartEmailChangeAsync(new { newEmail, password, locale = "tr" }, $"email-change-{userId}-{attempt}"); // 16-64 of [A-Za-z0-9_-]
+var changeId = change.GetProperty("changeId").GetString()!;
+await portal.VerifyCurrentEmailChangeAsync(changeId, new { code = currentCode });   // code sent to the current address
+var done = await portal.CompleteEmailChangeAsync(changeId, new { code = newCode }); // code sent to the new address
+// done.GetProperty("reauthRequired") is true -> HasSessionAsync() is false; start a new session
+```
+
+`ResendEmailChangeAsync(changeId)` sends the current phase's code again and `GetEmailChangeAsync(changeId)` reads the request. Only the session that started the change can continue it.
 
 ## Bank accounts, transfers and currency exchange
 

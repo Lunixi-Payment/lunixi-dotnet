@@ -140,6 +140,17 @@ public static class WalletRoutes
     /// <summary>Every route by name, in the Node table's order.</summary>
     public static IReadOnlyDictionary<string, LunixiRoute> All { get; } = Build();
 
+    /// <summary>The per-field checks of the routes that carry them (the customer session routes).</summary>
+    internal static IReadOnlyDictionary<string, IReadOnlyDictionary<string, WalletFieldRule>> FieldRules { get; } =
+        new Dictionary<string, IReadOnlyDictionary<string, WalletFieldRule>>(StringComparer.Ordinal)
+        {
+            ["startCustomerSession"] = WalletCustomerSessionFormats.Rules,
+            ["resendCustomerSession"] = WalletCustomerSessionFormats.Rules,
+            ["completeCustomerSession"] = WalletCustomerSessionFormats.Rules,
+            ["refreshCustomerSession"] = WalletCustomerSessionFormats.Rules,
+            ["revokeCustomerSession"] = WalletCustomerSessionFormats.Rules,
+        };
+
     private static LunixiRoute Get(string path) => LunixiRoute.Get(Base + path);
     private static LunixiRoute Post(string path) => LunixiRoute.Post(Base + path);
     private static LunixiRoute Put(string path) => LunixiRoute.Put(Base + path);
@@ -155,7 +166,7 @@ public static class WalletRoutes
             ["setCollectionAnchor"] = Put("/programs/:programId/collection-anchor").WithOptional("collectionEndUserId", "reason", "expectedVersion"),
 
             ["createEndUser"] = Post("/end-users").Keyed().WithRequired("programId", "accountType", "phone")
-                .WithOptional("externalCustomerId", "kycRef", "kycLevelCache", "displayName", "corporateAccountId", "defaultCurrency"),
+                .WithOptional("externalCustomerId", "kycRef", "kycLevelCache", "displayName", "corporateAccountId", "defaultCurrency", "customerContact"),
             ["listEndUsers"] = Get("/end-users").WithQuery(Paged("programId", "accountType", "status", "corporateAccountId", "merchantCategoryState")),
             ["getEndUserByExternalId"] = Get("/end-users/by-external/:externalCustomerId").WithQuery("programId"),
             ["getEndUser"] = Get("/end-users/:endUserId"),
@@ -235,6 +246,20 @@ public static class WalletRoutes
             ["rejectBulkPayout"] = Post("/bulk-payouts/:batchId/reject").WithOptional("reason"),
             ["processBulkPayout"] = Post("/bulk-payouts/:batchId/process"),
             ["retryFailedBulkPayout"] = Post("/bulk-payouts/:batchId/retry-failed"),
+
+            // Merchant-vouched customer session (permission wallet:customer-session:create). No end-user id, identity id,
+            // tenant, channel or shop name in the body (400). password: required when the customer is ACTIVE, refused while
+            // PENDING_ACTIVATION; newPassword: required on first activation (passwordSetupRequired).
+            ["startCustomerSession"] = Post("/customer-sessions").Keyed()
+                .WithRequired("programId", "externalCustomerId", "clientInstanceId", "clientLabel", "locale").WithOptional("password"),
+            ["resendCustomerSession"] = Post("/customer-sessions/resend").KeyAccepted()
+                .WithRequired("programId", "externalCustomerId", "clientInstanceId", "challengeId").WithOptional("locale"),
+            ["completeCustomerSession"] = Post("/customer-sessions/complete").KeyAccepted()
+                .WithRequired("programId", "externalCustomerId", "clientInstanceId", "challengeId", "code").WithOptional("newPassword", "locale"),
+            ["refreshCustomerSession"] = Post("/customer-sessions/refresh").WithRequired("refreshToken"),
+            ["revokeCustomerSession"] = LunixiRoute.Delete(Base + "/customer-sessions")
+                .WithQuery("programId", "externalCustomerId", "clientInstanceId", "reason")
+                .WithRequiredQuery("programId", "externalCustomerId", "clientInstanceId"),
         };
         return routes.Freeze();
     }

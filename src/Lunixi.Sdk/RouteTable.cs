@@ -56,6 +56,8 @@ public sealed class LunixiRoute
     public IReadOnlyList<string> AnyOf { get; private set; } = [];
     /// <summary>Accepted query parameters.</summary>
     public IReadOnlyList<string> Query { get; private set; } = [];
+    /// <summary>Query parameters the gateway requires (the wallet customer session revoke and the wallet portal loyalty reads).</summary>
+    public IReadOnlyList<string> RequiredQuery { get; private set; } = [];
 
     private LunixiRoute(string method, string path) { Method = method; Path = path; }
 
@@ -80,6 +82,7 @@ public sealed class LunixiRoute
     internal LunixiRoute WithOptional(params string[] fields) => Copy(route => route.Optional = Array.AsReadOnly(fields));
     internal LunixiRoute WithAnyOf(params string[] fields) => Copy(route => route.AnyOf = Array.AsReadOnly(fields));
     internal LunixiRoute WithQuery(params string[] fields) => Copy(route => route.Query = Array.AsReadOnly(fields));
+    internal LunixiRoute WithRequiredQuery(params string[] fields) => Copy(route => route.RequiredQuery = Array.AsReadOnly(fields));
 
     private LunixiRoute Copy(Action<LunixiRoute> change)
     {

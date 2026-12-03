@@ -360,7 +360,9 @@ public class CatalogParityTests
     {
         if (!row.TryGetProperty("idempotencyKey", out var value)) return LunixiRoute.KeyNone;
         if (value.ValueKind == JsonValueKind.String) return value.GetString()!;
-        return value.ValueKind == JsonValueKind.True ? LunixiRoute.KeyRequired : LunixiRoute.KeyNone;
+        if (value.ValueKind == JsonValueKind.True) return LunixiRoute.KeyRequired;
+        // Node: idempotencyKey false + idempotencyKeyOptional true = the key is accepted, not required.
+        return Flag(row, "idempotencyKeyOptional") ? LunixiRoute.KeyOptional : LunixiRoute.KeyNone;
     }
 
     private static string[] List(JsonElement row, string name) => row.TryGetProperty(name, out var value) ? Strings(value) : [];

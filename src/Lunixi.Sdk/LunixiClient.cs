@@ -42,6 +42,14 @@ public sealed class LunixiBinaryResponse
     public override string ToString() => $"LunixiBinaryResponse {{ StatusCode = {StatusCode}, ContentType = {ContentType}, Length = {content.Length} }}";
 }
 
+/// <summary>
+/// Transport switches of the internal clients. <see cref="Bearer"/> is sent as <c>Authorization: Bearer</c> instead of the
+/// merchant access token (the wallet customer session of the portal routes, which are signed as well); no merchant token is
+/// minted and a 401 is returned to the caller. <see cref="Reauth"/> false returns a 401 at once (routes where a 401 is a
+/// verdict on the request). <see cref="EndUserIp"/> is sent as <c>X-Lunixi-End-User-Ip</c> (a signal only; not signed).
+/// </summary>
+internal sealed record LunixiCallOptions(string? Bearer = null, bool Reauth = true, string? EndUserIp = null);
+
 /// <summary>Reusable, thread-safe server-side Lunixi client. Dispose it when the application stops.</summary>
 public sealed class LunixiClient : IDisposable
 {
@@ -134,11 +142,16 @@ public sealed class LunixiClient : IDisposable
     /// can classify every attempt itself.
     /// </summary>
     internal async Task<LunixiResponse> SendCoreAsync(HttpMethod method, string path, object? body, string? idempotencyKey,
-        bool signed, int maxIdempotencyKeyLength, CancellationToken cancellationToken, bool retry = true, string? actorId = null)
+        bool signed, int maxIdempotencyKeyLength, CancellationToken cancellationToken, bool retry = true, string? actorId = null,
+        LunixiCallOptions? call = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(method);
-        var uri = Resolve(path);
+        if (call?.Bearer is { } bearer && (bearer.Length is 0 or > 8192 || bearer.Any(c => c < 0x21 || c > 0x7e)))
+            throw new LunixiConfigurationException("The customer access token must be printable ASCII without whitespace.");
+        if (call?.EndUserIp is { } endUserIp && (endUserIp.Length is 0 or > 64 || endUserIp.Any(c => c < 0x21 || c > 0x7e)))
+            throw new LunixiConfigurationException("endUserIp must be an IPv4 or IPv6 address.");
+        var uri = Resolve(path, call?.Bearer is not null);
         if (method != HttpMethod.Get && method != HttpMethod.Post && method != HttpMethod.Put &&
             method != HttpMethod.Patch && method != HttpMethod.Delete && method != HttpMethod.Head)
             throw new LunixiConfigurationException("Unsupported HTTP method.");
@@ -160,8 +173,11 @@ public sealed class LunixiClient : IDisposable
             var payload = await ReadJsonAsync(response, token, cancellationToken, write).ConfigureAwait(false);
             if (Money.IsFiatRoute(uri.AbsolutePath)) Money.ValidateResponse(payload, write);
             return new LunixiResponse((int)response.StatusCode, payload, Header(response, "x-request-id"));
-        }, cancellationToken, retry, actorId).ConfigureAwait(false);
+        }, cancellationToken, retry, actorId, call).ConfigureAwait(false);
     }
+
+    /// <summary>The clock of the client (<see cref="LunixiOptions.TimeProvider"/>).</summary>
+    internal TimeProvider Clock => options.TimeProvider;
 
     /// <summary>
     /// Sends a signed GET to a document route and returns the raw bytes of a successful response. Error responses are
@@ -257,18 +273,21 @@ public sealed class LunixiClient : IDisposable
 
     private async Task<TResult> ExecuteAsync<TResult>(HttpMethod method, Uri uri, byte[]? bytes, string? idempotencyKey, bool signed, string accept,
         Func<HttpResponseMessage, CancellationToken, bool, Task<TResult>> success, CancellationToken cancellationToken, bool retry = true,
-        string? actorId = null)
+        string? actorId = null, LunixiCallOptions? call = null)
     {
         var write = method != HttpMethod.Get && method != HttpMethod.Head;
         var retryable = retry && (!write || idempotencyKey is not null);
         var retries = 0; var refreshed = false;
         while (true)
         {
-            var token = await TokenAsync(cancellationToken).ConfigureAwait(false);
+            // A wallet customer session token replaces the merchant access token (the portal routes); none is minted then.
+            var token = call?.Bearer ?? await TokenAsync(cancellationToken).ConfigureAwait(false);
             using var request = Request(method, uri, bytes, signed, idempotencyKey, accept);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             // The person in the organization acting, on endpoints that record a person's action.
             if (actorId is not null) request.Headers.TryAddWithoutValidation("X-Actor-Id", actorId);
+            // The end user's IP as the merchant saw it (a signal only; not signed).
+            if (call?.EndUserIp is not null) request.Headers.TryAddWithoutValidation("X-Lunixi-End-User-Ip", call.EndUserIp);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(options.Timeout);
             HttpResponseMessage response;
@@ -283,7 +302,7 @@ public sealed class LunixiClient : IDisposable
             {
                 if ((int)response.StatusCode is >= 300 and <= 399)
                     throw new LunixiTransportException("The gateway returned a redirect. Redirects are never followed.", write);
-                if (response.StatusCode == HttpStatusCode.Unauthorized && !refreshed)
+                if (response.StatusCode == HttpStatusCode.Unauthorized && !refreshed && call?.Bearer is null && call?.Reauth != false)
                 { await InvalidateTokenAsync(token, cancellationToken).ConfigureAwait(false); refreshed = true; continue; }
                 if ((int)response.StatusCode >= 500 && retryable && retries < options.MaxRetries)
                 { await DelayAsync(++retries, cancellationToken).ConfigureAwait(false); continue; }
@@ -364,18 +383,21 @@ public sealed class LunixiClient : IDisposable
         try { if (accessToken == usedToken) { accessToken = null; tokenExpiresAt = default; } }
         finally { tokenLock.Release(); }
     }
-    private Uri Resolve(string path)
+    private Uri Resolve(string path, bool walletPortal = false)
     {
-        if (path is null || !GatewayPath(path) || path.Any(char.IsControl) ||
+        if (path is null || !(walletPortal ? WalletPortalPath(path) : GatewayPath(path)) || path.Any(char.IsControl) ||
             path.Contains('\\') || path.Contains('#') || path.Split('?')[0].Split('/').Any(s => s is "." or ".."))
             throw new LunixiConfigurationException("API routes must be relative /api/v1/ paths (or the subscription portal panel routes) without fragments or traversal.");
         var uri = new Uri(options.BaseUri, path);
-        if (uri.GetLeftPart(UriPartial.Authority) != options.BaseUri.GetLeftPart(UriPartial.Authority) || !GatewayPath(uri.AbsolutePath))
+        if (uri.GetLeftPart(UriPartial.Authority) != options.BaseUri.GetLeftPart(UriPartial.Authority) ||
+            !(walletPortal ? WalletPortalPath(uri.AbsolutePath) : GatewayPath(uri.AbsolutePath)))
             throw new LunixiConfigurationException("API requests cannot leave the configured gateway origin.");
         return uri;
     }
     private static bool GatewayPath(string path)
         => path.StartsWith("/api/v1/", StringComparison.Ordinal) || path.StartsWith(PortalPanelPrefix, StringComparison.Ordinal);
+    /// <summary>The wallet portal routes, reached only with a wallet customer session token.</summary>
+    private static bool WalletPortalPath(string path) => path.StartsWith(WalletPortalRoutes.Base + "/", StringComparison.Ordinal);
     private async Task<JsonElement> ReadJsonAsync(HttpResponseMessage response, CancellationToken token, CancellationToken callerToken, bool write)
     {
         var bytes = await ReadBytesAsync(response, options.MaxResponseBytes, token, callerToken, write).ConfigureAwait(false);

@@ -167,6 +167,40 @@ public sealed class PaymentsClient
     public Task<LunixiResponse> RefundRemainingAsync(string paymentId, string idempotencyKey, string? reason = null, CancellationToken cancellationToken = default)
         => OperationAsync(paymentId, "refund", idempotencyKey, null, reason, cancellationToken);
     /// <summary>
+    /// Refunds a captured LIVE payment to the buyer's wallet in your wallet program instead of the card
+    /// (<c>POST /api/v1/payments/{id}/refund-to-wallet</c>, permission <c>payment:refund-to-wallet</c>, signed; the key is
+    /// required as for <see cref="RefundAsync(string, string, string, string?, CancellationToken)"/>). <paramref name="request"/>
+    /// takes only <see cref="RefundToWallet.Fields"/>: <c>amount</c> (positive minor-unit string; leave it out to refund the
+    /// remaining refundable amount), <c>reason</c>, <c>programId</c> (leave it out when you run a single program) and
+    /// <c>customerId</c> (your own id of the buyer — a STRONG match; without it only the phone recorded on the order is tried,
+    /// a WEAK match). When no wallet user is found the refund goes to the card. Marketplace / split payments are refused. A
+    /// payment paid WITH the wallet is refunded with <c>RefundAsync</c> and only in full
+    /// (<see cref="RefundToWallet.WalletPartialRefundUnsupported"/>). Other fields are refused before sending.
+    /// </summary>
+    public Task<LunixiResponse> RefundToWalletAsync(string paymentId, object? request, string idempotencyKey, CancellationToken cancellationToken = default)
+    {
+        var path = BasePath + "/" + Validation.Id(paymentId) + "/refund-to-wallet";
+        var body = RefundToWallet.Body(request, RefundToWallet.Fields, "refundToWallet");
+        Validation.IdempotencyKey(idempotencyKey);
+        return client.SendAsync(HttpMethod.Post, path, body.Count == 0 ? null : body, idempotencyKey, cancellationToken: cancellationToken);
+    }
+
+    /// <summary>
+    /// Read-only: can <see cref="RefundToWalletAsync"/> be offered for this payment, to whom (masked) and how strong is the
+    /// match (<c>POST /api/v1/payments/{id}/refund-to-wallet/eligibility</c>, same permission, signed, no key; a POST keeps
+    /// <c>customerId</c> out of URLs and logs). <paramref name="request"/> takes only <see cref="RefundToWallet.EligibilityFields"/>
+    /// (<c>customerId</c>, <c>programId</c>); null sends <c>{}</c>. Answer <c>data</c>: <c>eligible</c>, <c>matchedBy</c>,
+    /// <c>matchStrength</c>, <c>maskedTarget</c>, <c>defaultDestination</c> (always <c>CARD</c>), <c>reason</c>. Nothing moves:
+    /// the refund goes to the card unless <see cref="RefundToWalletAsync"/> is called.
+    /// </summary>
+    public Task<LunixiResponse> RefundToWalletEligibilityAsync(string paymentId, object? request = null, CancellationToken cancellationToken = default)
+    {
+        var path = BasePath + "/" + Validation.Id(paymentId) + "/refund-to-wallet/eligibility";
+        var body = RefundToWallet.Body(request, RefundToWallet.EligibilityFields, "refundToWalletEligibility");
+        return client.SendAsync(HttpMethod.Post, path, body, cancellationToken: cancellationToken);
+    }
+
+    /// <summary>
     /// Voids an authorization using the original payment reference. On a <c>PROCESSING</c> payment with an open request waiting
     /// for the buyer (Request to Pay approval, bank transfer instruction, QR) it cancels the request; the envelope <c>code</c> is
     /// one of <see cref="PaymentPendingActionCodes"/>.
