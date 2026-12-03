@@ -85,6 +85,14 @@ public sealed class DirectMethodPaymentRequest
         return this;
     }
 
+    /// <summary>Attach the buyer-approved reward amount from QueryCardRewardsAsync.</summary>
+    public DirectMethodPaymentRequest WithCardRewardSelection(string selectionId, string amountMinor)
+    {
+        Validation.Amount(amountMinor); RequestValidation.Text(selectionId, "selectionId", 36);
+        payload["cardRewardSelection"] = new JsonObject { ["selectionId"] = selectionId, ["amountMinor"] = amountMinor };
+        return this;
+    }
+
     /// <summary>Card only. True charges with 3D Secure: the response carries a <c>REDIRECT</c> action.</summary>
     public DirectMethodPaymentRequest WithForce3D(bool force3D) { payload["force3D"] = force3D; return this; }
 
@@ -139,6 +147,21 @@ public sealed class DirectMethodPaymentRequest
 
     /// <summary>Optional non-sensitive merchant metadata.</summary>
     public DirectMethodPaymentRequest WithMetadata(IReadOnlyDictionary<string, object?> metadata) => Object("metadata", metadata);
+
+    /// <summary>
+    /// Pins the payment to a provider and/or one of your connections. Card: <see cref="RoutingPinModes.Strict"/> uses only the
+    /// target (422 <c>payment.routing.pin_not_eligible</c> when it cannot take the payment, nothing is charged);
+    /// <see cref="RoutingPinModes.Prefer"/> (default) falls back to normal routing. Other methods: the block's
+    /// <c>providerCode</c> stays strict and must equal the pin's provider code when both are given; the mode applies to the
+    /// connection choice. Not for <c>BANK_TRANSFER</c>. A pinned payment's response carries <c>data.routing</c>
+    /// (<see cref="RoutingPinResult.FromResponse"/>).
+    /// </summary>
+    public DirectMethodPaymentRequest WithRouting(RoutingPin routing)
+    {
+        ArgumentNullException.ThrowIfNull(routing);
+        routing.Validate();
+        return Object("routing", routing);
+    }
 
     /// <summary>Returns the validated JSON body exactly as it is sent.</summary>
     public JsonElement ToPayload()
@@ -199,6 +222,11 @@ internal static class DirectMethodPaymentValidation
         if (body.TryGetProperty("price", out _) || body.TryGetProperty("paidPrice", out _))
             throw new LunixiConfigurationException("Root price and paidPrice are removed. Use the integer minor-unit amount.");
         RequestValidation.Fields(body, PaymentMethodFields.DirectMethodPayment);
+        if (body.TryGetProperty("cardRewardSelection", out var reward))
+        {
+            RequestValidation.RequiredText(reward, "selectionId", 36);
+            RequestValidation.PositiveAmount(reward, "amountMinor");
+        }
         foreach (var name in new[] { "paymentMethod", "amount", "currency", "orderId" })
             if (!body.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.String && value.GetString() == "")
                 throw new LunixiConfigurationException($"Direct method payments require '{name}'. Use DirectMethodPaymentRequest to build the request.");
@@ -254,6 +282,7 @@ internal static class DirectMethodPaymentValidation
         foreach (var name in new[] { "buyer", "billingAddress", "shippingAddress", "metadata" })
             if (body.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Object)
                 throw new LunixiConfigurationException($"{name} must be a JSON object.");
+        RoutingPinValidation.Field(body, "routing", method, method == PaymentMethods.Card ? null : LunixiClient.Property(block, "providerCode"));
         OrderDetails.Require(body, "A direct method payment");
         return CanonicalJson.Element(root);
     }

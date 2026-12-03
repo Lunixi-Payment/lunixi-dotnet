@@ -44,7 +44,15 @@ public sealed class BankConnectWriteResult
 /// <c>OUTGOING_TRANSFER</c>. Every route, reads included, is signed and needs <c>bank-connect:transfer</c>; the key must have an
 /// IP allowlist and the request must come from a listed IP. With an API key there is no e-mail code: <see cref="CreateAsync"/>
 /// answers <c>SUBMITTED</c> and the transfer is queued for the bank. Follow it with <see cref="GetAsync"/> or the
-/// <c>bank_transfer.*</c> webhooks (<see cref="BankTransferEvents"/>). The bank chooses the rail and decides on the balance.
+/// <c>bank_transfer.*</c> webhooks (<see cref="BankTransferEvents"/>). The rail (own account, same bank, FAST or EFT) is set
+/// when the transfer is created (<c>plannedRail</c>); <see cref="PreviewAsync"/> shows it beforehand. Lunixi does not check the
+/// balance: the bank decides.
+/// <para>
+/// The receiver is exactly one of <c>receiverIban</c> (a typed IBAN), <c>recipientId</c> (a saved recipient, see
+/// <see cref="BankConnectClient.TransferRecipients"/>) or <c>receiverAccountId</c> (your own account on the same connection:
+/// internal transfer). A transfer carries <c>plannedRail</c>, <c>railFallbackFrom</c> (<c>FAST</c> when FAST was definitively
+/// rejected and the transfer was resent via EFT), <c>recipientId</c> and <c>receiverAccountId</c>.
+/// </para>
 /// </summary>
 public sealed class BankTransferClient
 {
@@ -60,10 +68,30 @@ public sealed class BankTransferClient
             .ConfigureAwait(false)).Data;
 
     /// <summary>
-    /// Creates an outgoing transfer (HTTP 201): <c>{ accountId, receiverIban, receiverName, amountMinor, currency?,
-    /// paymentPurpose?, description? }</c>. <c>receiverIban</c> is a TR IBAN (at most 42 characters), <c>receiverName</c> 2–140
-    /// characters, <c>amountMinor</c> a positive minor-unit string (<c>"150075"</c> = 1,500.75 TRY), <c>currency</c> defaults to
-    /// TRY, <c>description</c> at most 140 characters.
+    /// Route preview: <c>{ rail, arrival, receiverBank, receiverIbanMasked, ownAccount, fastStatus, notes }</c>
+    /// (<see cref="BankTransferRails"/>, <see cref="BankTransferArrivals"/>, <see cref="BankFastStatuses"/>,
+    /// <see cref="BankTransferPreviewNotes"/>). Stores nothing and sends nothing to the bank. The request is
+    /// <c>{ accountId, amountMinor, currency? }</c> with exactly one receiver field (<c>receiverIban</c> | <c>recipientId</c> |
+    /// <c>receiverAccountId</c>). <c>rail</c> <c>UNKNOWN</c>: the bank offers no preview; the transfer can still be sent.
+    /// <see cref="CreateAsync"/> applies the same rule (<c>transfer.plannedRail</c>).
+    /// </summary>
+    public async Task<JsonElement> PreviewAsync(object request, CancellationToken cancellationToken = default)
+    {
+        var body = BankTransferRequest.Body("previewTransfer", request);
+        BankTransferRequest.CheckReceiver("previewTransfer", body);
+        if (body.ContainsKey("currency")) body["currency"] = RouteRequest.Currency(body["currency"], "currency");
+        return (await BankTransferRequest.SendAsync(client, "previewTransfer", null, null, body, null, cancellationToken).ConfigureAwait(false)).Data;
+    }
+
+    /// <summary>
+    /// Creates an outgoing transfer (HTTP 201): <c>{ accountId, amountMinor, currency?, paymentPurpose?, description?,
+    /// saveRecipient? }</c> with exactly one receiver — <c>receiverIban</c> (a TR IBAN, at most 42 characters), <c>recipientId</c>
+    /// (a saved recipient) or <c>receiverAccountId</c> (your own account, internal transfer). <c>receiverName</c> (2–140
+    /// characters) is required with <c>receiverIban</c>; otherwise the saved or account name is used when left out.
+    /// <c>amountMinor</c> is a positive minor-unit string (<c>"150075"</c> = 1,500.75 TRY), <c>currency</c> defaults to TRY,
+    /// <c>description</c> at most 140 characters. <c>saveRecipient</c> (<c>{ nickname? }</c>, at most 64 characters) adds or
+    /// updates the receiver in your saved recipients once the bank accepts the transfer; it is ignored with
+    /// <c>receiverAccountId</c>.
     /// <para>
     /// <paramref name="idempotencyKey"/> (8–200 printable ASCII characters) is generated as a UUID when left out, and the SDK
     /// retries a network error or a 5xx with the same key. Pass your own key (for example your payout id) to retry safely
@@ -95,6 +123,60 @@ public sealed class BankTransferClient
     /// <summary>One transfer; 404 <c>bank_connect.transfer.not_found</c> for an unknown id.</summary>
     public async Task<JsonElement> GetAsync(string transferId, CancellationToken cancellationToken = default)
         => (await BankTransferRequest.SendAsync(client, "getTransfer", ("transferId", transferId), null, null, null, cancellationToken).ConfigureAwait(false)).Data;
+}
+
+/// <summary>
+/// Saved transfer recipients (<c>/api/v1/bank-connect/transfer-recipients</c>). Same scope (<c>bank-connect:transfer</c>) and IP
+/// allowlist rule as transfers. The full IBAN is never returned (only <c>ibanMasked</c>); send money to a saved recipient with
+/// <see cref="BankTransferClient.CreateAsync"/> and its <c>recipientId</c>. One recipient per IBAN and environment: adding an
+/// existing IBAN is 409 <c>bank_connect.transfer.recipient_exists</c> (<c>details.recipientId</c>).
+/// </summary>
+public sealed class BankTransferRecipientClient
+{
+    private readonly LunixiClient client;
+    internal BankTransferRecipientClient(LunixiClient client) => this.client = client;
+
+    /// <summary>
+    /// Saved recipients, newest first; filters <c>q</c> (1–64 characters; name, nickname or bank name), <c>limit</c> 1–100,
+    /// <c>cursor</c>.
+    /// </summary>
+    public async Task<LunixiPage> ListAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => new(await BankTransferRequest.SendAsync(client, "listTransferRecipients", null, filters, null, null, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>Every recipient of <see cref="ListAsync"/>, page by page.</summary>
+    public IAsyncEnumerable<JsonElement> IterateAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => RouteRequest.IterateAsync(ListAsync, filters, cancellationToken);
+
+    /// <summary>Adds a recipient (HTTP 201): <c>{ iban, name, nickname? }</c>; <c>iban</c> is a TR IBAN, <c>name</c> 2–140 characters, <c>nickname</c> at most 64.</summary>
+    public async Task<JsonElement> CreateAsync(object request, CancellationToken cancellationToken = default)
+    {
+        var body = BankTransferRequest.Body("createTransferRecipient", request);
+        body["name"] = BankTransferRequest.Name("name", body["name"]);
+        if (body.ContainsKey("nickname")) body["nickname"] = BankTransferRequest.Nickname(body["nickname"]);
+        return (await BankTransferRequest.SendAsync(client, "createTransferRecipient", null, null, body, null, cancellationToken).ConfigureAwait(false)).Data;
+    }
+
+    /// <summary>
+    /// Changes <c>name</c> and/or <c>nickname</c> (<c>{ name?, nickname? }</c>); the IBAN cannot change. <c>nickname: ""</c>
+    /// removes the nickname (it is sent as is).
+    /// </summary>
+    public async Task<JsonElement> UpdateAsync(string recipientId, object changes, CancellationToken cancellationToken = default)
+    {
+        var input = RouteRequest.ObjectOf(changes, "updateTransferRecipient changes");
+        var unknown = input.Select(property => property.Key).Where(name => name is not ("name" or "nickname")).ToArray();
+        if (unknown.Length > 0) throw new LunixiConfigurationException($"updateTransferRecipient does not accept {string.Join(", ", unknown)}.");
+        var body = new JsonObject();
+        if (input.ContainsKey("name")) body["name"] = BankTransferRequest.Name("name", input["name"]);
+        if (input.ContainsKey("nickname")) body["nickname"] = BankTransferRequest.Nickname(input["nickname"]);
+        if (body.Count == 0) throw new LunixiConfigurationException("updateTransferRecipient needs name or nickname.");
+        return (await BankTransferRequest.SendAsync(client, "updateTransferRecipient", ("recipientId", recipientId), null, body, null, cancellationToken)
+            .ConfigureAwait(false)).Data;
+    }
+
+    /// <summary>Removes a recipient: <c>{ deleted: true }</c>. Past transfers are not affected and the IBAN can be added again.</summary>
+    public async Task<JsonElement> DeleteAsync(string recipientId, CancellationToken cancellationToken = default)
+        => (await BankTransferRequest.SendAsync(client, "deleteTransferRecipient", ("recipientId", recipientId), null, null, null, cancellationToken)
+            .ConfigureAwait(false)).Data;
 }
 
 /// <summary>
@@ -195,15 +277,61 @@ internal static class BankTransferRequest
 
     internal static void CheckTransfer(JsonObject body)
     {
-        if (RouteRequest.Text(body["receiverIban"])!.Length > BankTransferRoutes.IbanMaxLength)
-            throw new LunixiConfigurationException($"'receiverIban' must be at most {BankTransferRoutes.IbanMaxLength} characters.");
-        var nameLength = RouteRequest.CodePoints(RouteRequest.Text(body["receiverName"])!);
-        if (nameLength is < BankTransferRoutes.ReceiverNameMinLength or > BankTransferRoutes.ReceiverNameMaxLength)
-            throw new LunixiConfigurationException($"'receiverName' must be {BankTransferRoutes.ReceiverNameMinLength}-{BankTransferRoutes.ReceiverNameMaxLength} characters.");
+        var receiver = CheckReceiver("createTransfer", body);
+        if (receiver == "receiverIban" && !body.ContainsKey("receiverName"))
+            throw new LunixiConfigurationException("createTransfer requires receiverName with receiverIban.");
+        if (body.ContainsKey("receiverName")) body["receiverName"] = Name("receiverName", body["receiverName"]);
+        if (body.ContainsKey("saveRecipient")) body["saveRecipient"] = SaveRecipient(body["saveRecipient"]);
         if (body.ContainsKey("currency")) body["currency"] = RouteRequest.Currency(body["currency"], "currency");
         if (body.ContainsKey("paymentPurpose") && (RouteRequest.Text(body["paymentPurpose"]) is not { } purpose || !PaymentPurpose.IsMatch(purpose)))
             throw new LunixiConfigurationException("'paymentPurpose' must be a code from ListPurposesAsync (letters, digits, underscore; at most 64).");
         CheckDescription(body);
+    }
+
+    /// <summary>
+    /// Exactly one of <see cref="BankTransferRoutes.ReceiverFields"/> (the gateway answers 400
+    /// <c>receiver.exactly_one_required</c>); the field is trimmed and its name returned.
+    /// </summary>
+    internal static string CheckReceiver(string routeName, JsonObject body)
+    {
+        var given = BankTransferRoutes.ReceiverFields.Where(body.ContainsKey).ToArray();
+        if (given.Length != 1)
+            throw new LunixiConfigurationException($"{routeName} takes exactly one of {string.Join(", ", BankTransferRoutes.ReceiverFields)}.");
+        var field = given[0];
+        var text = RouteRequest.Text(body[field])?.Trim();
+        if (string.IsNullOrEmpty(text)) throw new LunixiConfigurationException($"'{field}' must be a non-empty string.");
+        if (field == "receiverIban" && text.Length > BankTransferRoutes.IbanMaxLength)
+            throw new LunixiConfigurationException($"'receiverIban' must be at most {BankTransferRoutes.IbanMaxLength} characters.");
+        body[field] = text;
+        return field;
+    }
+
+    /// <summary>A receiver or recipient name: trimmed, 2–140 characters.</summary>
+    internal static string Name(string field, JsonNode? value)
+    {
+        var name = RouteRequest.Text(value)?.Trim();
+        if (string.IsNullOrEmpty(name)) throw new LunixiConfigurationException($"'{field}' must be a non-empty string.");
+        if (RouteRequest.CodePoints(name) is < BankTransferRoutes.ReceiverNameMinLength or > BankTransferRoutes.ReceiverNameMaxLength)
+            throw new LunixiConfigurationException($"'{field}' must be {BankTransferRoutes.ReceiverNameMinLength}-{BankTransferRoutes.ReceiverNameMaxLength} characters.");
+        return name;
+    }
+
+    /// <summary>A saved recipient nickname: a string of at most 64 characters, trimmed (empty is kept).</summary>
+    internal static string Nickname(JsonNode? value)
+    {
+        var nickname = RouteRequest.Text(value)?.Trim();
+        if (nickname is null || RouteRequest.CodePoints(nickname) > BankTransferRoutes.RecipientNicknameMaxLength)
+            throw new LunixiConfigurationException($"'nickname' must be a string of at most {BankTransferRoutes.RecipientNicknameMaxLength} characters.");
+        return nickname;
+    }
+
+    /// <summary><c>saveRecipient</c>: an object with an optional <c>nickname</c>; an empty nickname is left out.</summary>
+    private static JsonObject SaveRecipient(JsonNode? value)
+    {
+        if (value is not JsonObject save || save.Any(property => property.Key != "nickname"))
+            throw new LunixiConfigurationException("'saveRecipient' must be an object with an optional nickname.");
+        var nickname = save["nickname"];
+        return nickname is null || RouteRequest.Text(nickname) == "" ? new JsonObject() : new JsonObject { ["nickname"] = Nickname(nickname) };
     }
 
     internal static void CheckDescription(JsonObject body)
@@ -219,7 +347,16 @@ internal static class BankTransferRequest
         "cursor" => BankConnectQuery.Cursor(value),
         "status" => string.Join(',', RouteRequest.Values(key, value, routeName == "listFxOrders" ? BankFxOrderStatuses.All : BankTransferStatuses.All)),
         "accountId" or "connectionId" => RouteRequest.Id(value as string, key),
+        "q" => Search(value),
         "createdFrom" or "createdTo" => RouteRequest.Time(key, value),
         _ => throw new LunixiConfigurationException($"Unknown filter '{key}'."),
     };
+
+    private static string Search(object value)
+    {
+        var text = (value as string)?.Trim();
+        if (string.IsNullOrEmpty(text) || text.Length > BankTransferRoutes.RecipientSearchMaxLength)
+            throw new LunixiConfigurationException($"'q' must be 1-{BankTransferRoutes.RecipientSearchMaxLength} characters.");
+        return text;
+    }
 }

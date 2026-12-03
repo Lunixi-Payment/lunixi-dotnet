@@ -47,7 +47,7 @@ public class SanctionClientTests
         {
             var sanction = client.Sanction;
             await Assert.ThrowsAsync<LunixiConfigurationException>(() => sanction.ScreenNameAsync(new { subjectType = "person" }));
-            await Assert.ThrowsAsync<LunixiConfigurationException>(() => sanction.ScreenNameAsync(new { name = "A", nationality = "TR" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => sanction.ScreenNameAsync(new { name = "A", nickname = "A" }));
             await Assert.ThrowsAsync<LunixiConfigurationException>(() => sanction.ScreenNameAsync(new { name = "A", mode = "everything" }));
             await Assert.ThrowsAsync<LunixiConfigurationException>(() => sanction.ScreenNameAsync(new { name = "A", riskDomains = new[] { "sanctions", "crime" } }));
             await Assert.ThrowsAsync<LunixiConfigurationException>(() => sanction.ScreenNameAsync(new { name = "A", identifiers = new[] { new { type = "passport" } } }));
@@ -107,13 +107,13 @@ public class SanctionClientTests
     [Fact]
     public void ValueSetsMatchTheRouteTable()
     {
-        Assert.Equal(19, SanctionRoutes.All.Count);
+        Assert.Equal(37, SanctionRoutes.All.Count);
         Assert.True(SanctionRoutes.All.Values.Where(route => route.Method == "POST").All(route => route.HasBody));
         Assert.Equal(new[] { "parties", "accounts" }, SanctionRoutes.All["screenTransaction"].AnyOf);
         foreach (var key in SanctionRoutes.ValueSets.Keys.Concat(SanctionRoutes.NestedFields.Keys))
         {
             var (route, field) = (key.Split('.')[0], key.Split('.')[1]);
-            Assert.Contains(field, SanctionRoutes.All[route].Optional);
+            Assert.Contains(field, SanctionRoutes.All[route].Required.Concat(SanctionRoutes.All[route].Optional));
         }
     }
 }

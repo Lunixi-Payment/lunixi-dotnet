@@ -69,6 +69,19 @@ internal static class Validation
             throw new LunixiConfigurationException("A non-empty resource identifier of at most 256 characters is required.");
         return Uri.EscapeDataString(id);
     }
+    private static readonly System.Text.RegularExpressions.Regex ActorPattern =
+        new("^[A-Za-z0-9._@+-]{1,64}\\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    /// <summary>
+    /// The <c>X-Actor-Id</c> value (trimmed): the person in your organization recorded as acting, 1-64 characters of letters,
+    /// digits and <c>. _ @ + -</c>. <paramref name="who"/> names that person in the error message.
+    /// </summary>
+    internal static string ActorId(string? actorId, string who)
+    {
+        var value = actorId?.Trim() ?? "";
+        if (!ActorPattern.IsMatch(value))
+            throw new LunixiConfigurationException($"actorId (X-Actor-Id) is required: {who}, 1-64 characters of letters, digits and . _ @ + -");
+        return value;
+    }
     internal static string? SafeIdentifier(string? value) => value is { Length: > 0 and <= 256 } &&
         value.All(c => c >= 0x21 && c <= 0x7e) ? value : null;
 }

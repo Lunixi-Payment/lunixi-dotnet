@@ -168,11 +168,22 @@ public static class SubscriptionEvents
     public const string PaymentCardSwapped = "subscription.payment_card_swapped";
     /// <summary><c>subscription.payment_method_lost</c></summary>
     public const string PaymentMethodLost = "subscription.payment_method_lost";
+    /// <summary>
+    /// <c>subscription.routing_pin_blocked</c>: a charge stopped because of the subscription's routing pin (a <c>STRICT</c>
+    /// target cannot take it); read it with <see cref="SubscriptionRoutingPinBlocked.FromWebhook"/>. The subscription waits in
+    /// <c>PAST_DUE</c> (not canceled, not <c>UNPAID</c>) and the invoice is not retried automatically: change the pin with
+    /// <see cref="SubscriptionsClient.UpdateRoutingAsync"/> (the open invoice is charged again in the next retry round) or,
+    /// once the connection is fixed, retry the invoice. Sent once per block.
+    /// </summary>
+    public const string RoutingPinBlocked = "subscription.routing_pin_blocked";
     /// <summary><c>invoice.created</c></summary>
     public const string InvoiceCreated = "invoice.created";
     /// <summary><c>invoice.paid</c></summary>
     public const string InvoicePaid = "invoice.paid";
-    /// <summary><c>invoice.payment_failed</c></summary>
+    /// <summary>
+    /// <c>invoice.payment_failed</c>; <c>data.retryable: false</c> (with <c>nextRetryAt: null</c>) when the charge stopped
+    /// because of the routing pin and is not retried automatically.
+    /// </summary>
     public const string InvoicePaymentFailed = "invoice.payment_failed";
     /// <summary><c>invoice.voided</c></summary>
     public const string InvoiceVoided = "invoice.voided";
@@ -192,7 +203,8 @@ public static class SubscriptionEvents
     public static IReadOnlyList<string> All { get; } =
     [
         Created, Activated, TrialWillEnd, Paused, Resumed, CancelScheduled, Canceled, Upgraded, Downgraded, PlanChangeScheduled,
-        PendingChangeApplied, PaymentCardSwapped, PaymentMethodLost, InvoiceCreated, InvoicePaid, InvoicePaymentFailed, InvoiceVoided,
+        PendingChangeApplied, PaymentCardSwapped, PaymentMethodLost, RoutingPinBlocked, InvoiceCreated, InvoicePaid, InvoicePaymentFailed,
+        InvoiceVoided,
         CardAdded, CardSetDefault, CardUpdated, CardDeactivated, CardExpiringSoon, CardExpired,
     ];
 }
@@ -227,6 +239,18 @@ public static class SubscriptionRoutes
     /// <summary>Fields of a plan's <c>billing</c> rule.</summary>
     public static IReadOnlyList<string> BillingRuleFields { get; } = ["frequency", "interval", "byMonthDay", "byWeekDay", "timezone", "lastDayOfMonthFix", "count"];
 
+    /// <summary>
+    /// Fields of a subscription's <c>routing</c> (only on a subscription with a pin): <c>requested</c> (the pin; a field not
+    /// given is null) and <c>blocked</c> (<see cref="RoutingBlockFields"/>, or null).
+    /// </summary>
+    public static IReadOnlyList<string> RoutingFields { get; } = ["requested", "blocked"];
+
+    /// <summary>Fields of <c>routing.blocked</c>: <c>code</c> (<c>payment.routing.*</c>), <c>reason</c> and <c>at</c> (ISO 8601).</summary>
+    public static IReadOnlyList<string> RoutingBlockFields { get; } = ["code", "reason", "at"];
+
+    /// <summary>Fields of the <c>subscription.routing_pin_blocked</c> event data.</summary>
+    public static IReadOnlyList<string> RoutingPinBlockedFields { get; } = ["subscriptionId", "invoiceId", "routing", "code", "reason", "blockedAt"];
+
     /// <summary>Every route by name, in the Node table's order.</summary>
     public static IReadOnlyDictionary<string, LunixiRoute> All { get; } = Build();
 
@@ -239,7 +263,7 @@ public static class SubscriptionRoutes
             ["create"] = LunixiRoute.Post(Subs + "/subscriptions").Keyed()
                 .WithRequired("customerId", "planId", "idempotencyKey")
                 .WithOptional("paymentCardId", "paymentMethodId", "collectionMethod", "priceUpdatePolicy", "entitlementPolicy",
-                    "billingTimezone", "startsAt", "chargeOnCreate", "billingCycleAnchorOverride", "skipTrial", "metadata"),
+                    "billingTimezone", "startsAt", "chargeOnCreate", "billingCycleAnchorOverride", "skipTrial", "metadata", "routing"),
             ["get"] = LunixiRoute.Get(Subs + "/subscriptions/:subscriptionId"),
             ["list"] = LunixiRoute.Get(Subs + "/subscriptions").WithQuery(Cursor("customerId", "status")),
             ["cancel"] = LunixiRoute.Post(Subs + "/subscriptions/:subscriptionId/cancel").WithRequired("cancelAtPeriodEnd").WithOptional("reason"),
@@ -247,6 +271,8 @@ public static class SubscriptionRoutes
             ["resume"] = LunixiRoute.Post(Subs + "/subscriptions/:subscriptionId/resume"),
             ["changePlan"] = LunixiRoute.Post(Subs + "/subscriptions/:subscriptionId/change-plan").KeyAccepted()
                 .WithRequired("newPlanId").WithOptional("behavior", "reason", "idempotencyKey"),
+            // routing null removes the pin; the key is required (an empty body is 400).
+            ["updateRouting"] = LunixiRoute.Post(Subs + "/subscriptions/:subscriptionId/routing").WithRequired("routing").WithOptional("reason"),
             ["auditLogs"] = LunixiRoute.Get(Subs + "/subscriptions/:subscriptionId/audit-logs").WithQuery("limit", "pageToken"),
 
             ["plans.create"] = LunixiRoute.Post(Subs + "/plans").KeyAccepted()

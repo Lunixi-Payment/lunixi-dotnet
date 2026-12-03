@@ -41,9 +41,9 @@ public class PaymentMethodParityTests
         Assert.Equal(new[] { "ROUTED", "OPTIONAL", "REQUIRED" }, new[] { ProviderSelections.Routed, ProviderSelections.Optional, ProviderSelections.Required });
         Assert.Equal(new[] { "BUYER", "PLATFORM" }, new[] { ProviderSelectionModes.Buyer, ProviderSelectionModes.Platform });
         Assert.Equal(new[] { "mobileBilling", "wallet", "promissoryNote", "mealCard", "openBanking", "shoppingLoan", "bankTransfer" }, PaymentMethodFields.MethodBlocks);
-        Assert.Equal(27, PaymentMethodFields.DirectMethodPayment.Count);
+        Assert.Equal(29, PaymentMethodFields.DirectMethodPayment.Count);
         Assert.Equal(PaymentMethodFields.MethodBlocks, PaymentMethodFields.DirectMethodPayment.TakeLast(7));
-        Assert.Equal(new[] { "card", "installment", "installmentQuoteToken", "force3D" }, PaymentMethodFields.CardOnly);
+        Assert.Equal(new[] { "card", "installment", "installmentQuoteToken", "force3D", "cardRewardSelection" }, PaymentMethodFields.CardOnly);
         Assert.Equal(new[] { "otp", "consentAccepted", "fields" }, PaymentMethodFields.ActionConfirm);
         Assert.Equal(new[] { "mobileBilling", "wallet", "promissoryNote" }, SplitPaymentFields.LegBlocks);
         Assert.Equal(new[] { "status", "currency", "createdFrom", "createdTo", "orderId", "ownerRef", "limit", "after" }, SplitPaymentFields.ListFilters);
@@ -462,4 +462,17 @@ public class PaymentMethodParityTests
         using var none = JsonDocument.Parse("{\"status\":\"CAPTURED\"}");
         Assert.Null(BankTransferInstruction.FromData(none.RootElement));
     }
+    [Fact]
+    public async Task RewardReadsPreserveStringsAndUseSignedTransport()
+    {
+        var (client, calls) = Create();
+        var body = new { orderId = "rewards", amount = "10000", currency = "TRY" };
+        await client.Payments.ListCardRewardsAsync(body);
+        await client.Payments.QueryCardRewardsAsync(body);
+        Assert.Equal(2, calls.Count);
+        Assert.All(calls, call => { Assert.True(call.Signed); Assert.Contains("\"amount\":\"10000\"", call.Body); });
+        Assert.Equal("/api/v1/payments/direct/rewards/options", calls[0].PathAndQuery);
+        Assert.Equal("/api/v1/payments/direct/rewards/query", calls[1].PathAndQuery);
+    }
+
 }

@@ -65,6 +65,29 @@ public static class PaymentActionTypes
     public const string Input = "INPUT";
 }
 
+/// <summary>
+/// The envelope <c>code</c> of <see cref="PaymentsClient.VoidAsync"/> on a <c>PROCESSING</c> payment with an open request
+/// waiting for the buyer (Request to Pay approval, bank transfer instruction, QR): the request is cancelled through the shared
+/// cancellation. Read it from <see cref="LunixiResponse.Envelope"/>; follow the final result with the payment read or the webhook.
+/// </summary>
+public static class PaymentPendingActionCodes
+{
+    /// <summary><c>payment.pending_action.cancelled</c>: the request was closed, no money moved; the payment is <c>FAILED</c>.</summary>
+    public const string Cancelled = "payment.pending_action.cancelled";
+    /// <summary><c>payment.pending_action.already_completed</c>: the buyer paid during the cancellation; the payment is <c>CAPTURED</c>.</summary>
+    public const string AlreadyCompleted = "payment.pending_action.already_completed";
+    /// <summary><c>payment.pending_action.not_cancellable</c>: the provider does not withdraw the request now; it stays open.</summary>
+    public const string NotCancellable = "payment.pending_action.not_cancellable";
+    /// <summary><c>payment.pending_action.cancel_unconfirmed</c>: the result is being verified; the payment is <c>NEEDS_RECONCILIATION</c>.</summary>
+    public const string CancelUnconfirmed = "payment.pending_action.cancel_unconfirmed";
+    /// <summary><c>payment.pending_action.not_open</c>: nothing is open to cancel.</summary>
+    public const string NotOpen = "payment.pending_action.not_open";
+    /// <summary><c>payment.pending_action.busy</c>: the request is being processed; try again in a few seconds.</summary>
+    public const string Busy = "payment.pending_action.busy";
+    /// <summary>Every code.</summary>
+    public static IReadOnlyList<string> All { get; } = [Cancelled, AlreadyCompleted, NotCancellable, CancelUnconfirmed, NotOpen, Busy];
+}
+
 /// <summary><c>providerSelection</c> of a method returned by <see cref="PaymentsClient.ListMethodsAsync"/>.</summary>
 public static class ProviderSelections
 {
@@ -102,12 +125,12 @@ public static class PaymentMethodFields
     {
         "paymentMethod", "amount", "currency", "orderId", "paymentChannel", "paymentGroup", "callbackUrl", "locale",
         "description", "customerId", "preauth", "buyer", "shippingAddress", "billingAddress", "basketItems", "card",
-        "installment", "installmentQuoteToken", "force3D", "metadata",
+        "installment", "installmentQuoteToken", "force3D", "cardRewardSelection", "routing", "metadata",
         "mobileBilling", "wallet", "promissoryNote", "mealCard", "openBanking", "shoppingLoan", "bankTransfer",
     });
 
     /// <summary>Fields that belong to a card payment only (<c>paymentMethod: CARD</c>).</summary>
-    public static IReadOnlyList<string> CardOnly { get; } = Array.AsReadOnly(new[] { "card", "installment", "installmentQuoteToken", "force3D" });
+    public static IReadOnlyList<string> CardOnly { get; } = Array.AsReadOnly(new[] { "card", "installment", "installmentQuoteToken", "force3D", "cardRewardSelection" });
 
     /// <summary>
     /// Body fields of <c>POST /api/v1/payments/{paymentId}/actions/{actionId}/confirm</c> sent by a merchant server. The

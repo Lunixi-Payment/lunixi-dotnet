@@ -48,6 +48,20 @@ public sealed class CreatePaymentLinkRequest : IPaymentLinkJson
     public static CreatePaymentLinkRequest Itemized(string usage, string currency, string title, IEnumerable<PaymentLinkItem> items)
         => new CreatePaymentLinkRequest(usage, PaymentLinkAmountModes.Itemized, currency, title).WithItems(items);
 
+    /// <summary>
+    /// Pins every payment of the link to a provider and/or one of your connections, sent as <c>checkout.routing</c>; the
+    /// payment page never shows it. An update changes it with the whole <c>checkout</c>. The connection must be in the
+    /// link's environment (otherwise 400 <c>payment.routing.pin_mismatch</c>, <c>details.mismatch</c> <c>ENVIRONMENT</c>).
+    /// A target in maintenance or inactive does not stop the link: a <c>STRICT</c> pin is checked when the buyer pays.
+    /// </summary>
+    public CreatePaymentLinkRequest WithRouting(RoutingPin routing)
+    {
+        ArgumentNullException.ThrowIfNull(routing);
+        routing.Validate("checkout.routing");
+        var checkout = payload["checkout"] is JsonObject current ? (JsonObject)current.DeepClone() : new JsonObject();
+        checkout["routing"] = JsonNode.Parse(CanonicalJson.Serialize(routing));
+        return Set("checkout", checkout);
+    }
     /// <summary>Optional: must equal the signing key's environment (<see cref="PaymentLinkEnvironments"/>), otherwise 403 <c>payment_link.environment.mismatch</c>.</summary>
     public CreatePaymentLinkRequest WithEnvironment(string environment)
         => Set("environment", PaymentLinkValidation.OneOf(environment, [PaymentLinkEnvironments.Test, PaymentLinkEnvironments.Live], "environment"));
@@ -168,6 +182,7 @@ public sealed class CreatePaymentLinkRequest : IPaymentLinkJson
             RequestValidation.EnabledInstallments(counts);
             checkout["enabledInstallments"] = new JsonArray(counts.Order().Select(c => (JsonNode?)JsonValue.Create(c)).ToArray());
         }
+        if (payload["checkout"] is JsonObject current && current["routing"] is { } routing) checkout["routing"] = routing.DeepClone();
         return Set("checkout", checkout);
     }
     /// <summary>Your reference for the link.</summary>
@@ -287,7 +302,7 @@ internal sealed class PaymentLinkJsonConverter<T> : JsonConverter<T> where T : c
 /// <summary>The local checks of the payment-link bodies. The gateway stays the authority for business rules.</summary>
 internal static partial class PaymentLinkValidation
 {
-    private static readonly HashSet<string> CreateFields = new(PaymentLinkFields.Spec.Prepend("environment"), StringComparer.Ordinal);
+    private static readonly HashSet<string> CreateFields = new(PaymentLinkFields.CreateOnly.Concat(PaymentLinkFields.Spec), StringComparer.Ordinal);
     private static readonly HashSet<string> UpdateFields = new(PaymentLinkFields.Spec, StringComparer.Ordinal);
 
     [GeneratedRegex(PaymentLinkFields.AssetIdPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -362,6 +377,7 @@ internal static partial class PaymentLinkValidation
         if (body.ValueKind != JsonValueKind.Object)
             throw new LunixiConfigurationException("A payment link request must be a CreatePaymentLinkRequest or a JSON object.");
         KnownFields(body, CreateFields, "create");
+        CheckoutRouting(body);
         Times(body);
         return body;
     }
@@ -377,10 +393,18 @@ internal static partial class PaymentLinkValidation
             if (PaymentLinkFields.Immutable.Contains(property.Name))
                 throw new LunixiConfigurationException($"'{property.Name}' is fixed when a payment link is created and cannot be updated. Create a new link instead.");
         KnownFields(body, UpdateFields, "update");
+        CheckoutRouting(body);
         Times(body);
         var result = new JsonObject { ["expectedRowVersion"] = RowVersion(expectedRowVersion) };
         foreach (var property in body.EnumerateObject()) result[property.Name] = JsonNode.Parse(property.Value.GetRawText());
         return result;
+    }
+
+    /// <summary><c>checkout.routing</c>, when given, is a routing pin (<c>routing</c> is not a top-level link field).</summary>
+    private static void CheckoutRouting(JsonElement body)
+    {
+        if (body.TryGetProperty("checkout", out var checkout) && checkout.ValueKind == JsonValueKind.Object)
+            RoutingPinValidation.Field(checkout, "checkout.routing");
     }
 
     internal static long RowVersion(long value)

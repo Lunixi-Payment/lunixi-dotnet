@@ -51,6 +51,7 @@ public sealed class MarketplaceClient
         if (request is CreateIntentRequest intent) intent.Validate();
         var body = SplitBody(RouteTableInvoker.Changes(request, "createCheckoutIntent"), sellers, multiSellerPolicy);
         OrderDetails.Require(body, "A marketplace payment intent", checkoutIntent: true);
+        RoutingPinValidation.Field(body);
         var response = await invoker.SendAsync("createCheckoutIntent", null, body, null, idempotencyKey, cancellationToken).ConfigureAwait(false);
         if (!HasText(response, "token") && !HasText(response, "checkoutFormContent")) throw new MarketplaceCheckoutException(response);
         return response;
@@ -69,6 +70,7 @@ public sealed class MarketplaceClient
         var body = RouteTableInvoker.Changes(payload, "chargeMarketplaceCard");
         ChargeAmount(body);
         OrderDetails.Require(body, "A marketplace card charge");
+        RoutingPinValidation.Field(body, "routing", PaymentMethods.Card);
         return invoker.SendAsync(threeDS ? "chargeMarketplaceCard3d" : "chargeMarketplaceCard2d", null, body, null, idempotencyKey, cancellationToken);
     }
 

@@ -9,7 +9,8 @@ namespace Lunixi;
 /// <c>bank-connect:transactions:view</c> for balances and transactions. The key decides the environment (TEST or LIVE).
 /// <para>
 /// Connecting a bank and entering bank credentials happen in the Lunixi dashboard only. Money movement lives on
-/// <see cref="Transfers"/> and <see cref="Fx"/> (scope <c>bank-connect:transfer</c> and a key with an IP allowlist).
+/// <see cref="Transfers"/>, <see cref="TransferRecipients"/> and <see cref="Fx"/> (scope <c>bank-connect:transfer</c> and a key
+/// with an IP allowlist). The bank's merchant (POS) records of a <c>POS_ACQUIRING</c> connection live on <see cref="PosAccounts"/>.
 /// </para>
 /// <para>
 /// Filters are checked before anything is sent (<see cref="BankConnectFilters"/>): an unknown filter, a value outside its
@@ -26,11 +27,19 @@ public sealed class BankConnectClient
     internal BankConnectClient(LunixiClient client)
     {
         this.client = client;
-        Transfers = new BankTransferClient(client); Fx = new BankFxClient(client);
+        Transfers = new BankTransferClient(client); TransferRecipients = new BankTransferRecipientClient(client);
+        Fx = new BankFxClient(client); PosAccounts = new BankPosClient(client);
     }
 
     /// <summary>Outgoing transfers from a connected account (<c>bank-connect:transfer</c>).</summary>
     public BankTransferClient Transfers { get; }
+    /// <summary>Saved transfer recipients (<c>bank-connect:transfer</c>).</summary>
+    public BankTransferRecipientClient TransferRecipients { get; }
+    /// <summary>
+    /// POS accounts: your merchant (acquiring) records at a connected bank (<c>bank-connect:view</c> and
+    /// <c>bank-connect:transactions:view</c>), on a connection whose <c>capabilities</c> include <c>POS_ACQUIRING</c>.
+    /// </summary>
+    public BankPosClient PosAccounts { get; }
     /// <summary>Currency exchange between two of your accounts on one connection (<c>bank-connect:transfer</c>).</summary>
     public BankFxClient Fx { get; }
 

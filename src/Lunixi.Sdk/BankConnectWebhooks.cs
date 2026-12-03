@@ -155,3 +155,76 @@ public sealed class BankTransferWebhookData
     /// <summary>Returns only the event type.</summary>
     public override string ToString() => $"BankTransferWebhookData {{ Type = {Type}, Data = [REDACTED] }}";
 }
+
+/// <summary>
+/// The <c>data</c> of a verified <c>bank_pos.day_closed</c> webhook (<see cref="BankPosEvents.DayClosed"/>): a POS account's day
+/// closed, once per account and day. Amounts are canonical minor-unit strings. Deduplicate on <see cref="EventId"/>: it is the
+/// same on every redelivery.
+/// </summary>
+public sealed class BankPosDayClosedData
+{
+    /// <summary>The event id (the envelope's <c>id</c>).</summary>
+    public string EventId { get; }
+    /// <summary><c>TEST</c> or <c>LIVE</c>, when the envelope carries it.</summary>
+    public string? Environment { get; }
+    /// <summary>The POS account (<c>acquiringAccountId</c>), the id taken by <see cref="BankPosClient"/>.</summary>
+    public string PosAccountId { get; }
+    /// <summary>The POS account's connection.</summary>
+    public string? ConnectionId { get; }
+    /// <summary>The bank's EFT code.</summary>
+    public string? BankEftCode { get; }
+    /// <summary>The bank's name.</summary>
+    public string? BankName { get; }
+    /// <summary>The merchant number at the bank.</summary>
+    public string? MerchantNumber { get; }
+    /// <summary>The closed day, <c>YYYY-MM-DD</c> in Turkey time.</summary>
+    public string BusinessDate { get; }
+    /// <summary>Number of sales.</summary>
+    public long SaleCount { get; }
+    /// <summary>Sales total in minor units.</summary>
+    public string SaleAmountMinor { get; }
+    /// <summary>Number of refunds.</summary>
+    public long RefundCount { get; }
+    /// <summary>Refunds total in minor units.</summary>
+    public string RefundAmountMinor { get; }
+    /// <summary>Net total in minor units.</summary>
+    public string NetAmountMinor { get; }
+    /// <summary>Commission total in minor units.</summary>
+    public string CommissionAmountMinor { get; }
+    /// <summary>The currency.</summary>
+    public string Currency { get; }
+    /// <summary>The whole <c>data</c> object.</summary>
+    public JsonElement Data { get; }
+
+    private BankPosDayClosedData(LunixiWebhook verified, JsonElement data)
+    {
+        EventId = verified.Id; Environment = WebhookData.Text(verified.Envelope, "environment"); Data = data;
+        PosAccountId = WebhookData.Required(data, "acquiringAccountId"); ConnectionId = WebhookData.Text(data, "connectionId");
+        BankEftCode = WebhookData.Text(data, "bankEftCode"); BankName = WebhookData.Text(data, "bankName");
+        MerchantNumber = WebhookData.Text(data, "merchantNumber"); BusinessDate = WebhookData.Required(data, "businessDate");
+        SaleCount = Count(data, "saleCount"); SaleAmountMinor = WebhookData.Money(data, "saleAmountMinor", true)!;
+        RefundCount = Count(data, "refundCount"); RefundAmountMinor = WebhookData.Money(data, "refundAmountMinor", true)!;
+        NetAmountMinor = WebhookData.Money(data, "netAmountMinor", true)!;
+        CommissionAmountMinor = WebhookData.Money(data, "commissionAmountMinor", true)!;
+        Currency = WebhookData.Required(data, "currency");
+    }
+
+    /// <summary>
+    /// Reads a webhook already verified by <see cref="WebhookVerifier"/>. Throws <see cref="LunixiWebhookException"/> for
+    /// another event type, a missing payload, a missing identifier, a missing count or a non-canonical amount.
+    /// </summary>
+    public static BankPosDayClosedData FromWebhook(LunixiWebhook verified)
+    {
+        ArgumentNullException.ThrowIfNull(verified);
+        if (verified.Type != BankPosEvents.DayClosed) throw new LunixiWebhookException("Not a bank_pos.day_closed webhook event.");
+        return new BankPosDayClosedData(verified, WebhookData.Payload(verified));
+    }
+
+    private static long Count(JsonElement data, string name)
+        => data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var count) && count >= 0
+            ? count
+            : throw new LunixiWebhookException($"The webhook payload has no {name} count.");
+
+    /// <summary>Returns no account or amount data.</summary>
+    public override string ToString() => "BankPosDayClosedData { Data = [REDACTED] }";
+}

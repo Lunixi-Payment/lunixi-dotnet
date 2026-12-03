@@ -95,6 +95,15 @@ public class CatalogParityTests
                 ["BankTransferInitiatedVia.ALL"] = BankTransferInitiatedVia.All,
                 ["BankFxOrderStatus.ALL"] = BankFxOrderStatuses.All,
                 ["BankFxRequestedSide.ALL"] = BankFxRequestedSides.All,
+                ["BankTransferArrival.ALL"] = BankTransferArrivals.All,
+                ["BankFastStatus.ALL"] = BankFastStatuses.All,
+                ["BankTransferPreviewNote.ALL"] = BankTransferPreviewNotes.All,
+                ["BANK_TRANSFER_RECEIVER_FIELDS"] = BankTransferRoutes.ReceiverFields,
+                ["BankTransferRoutes.RECEIVER_FIELDS"] = BankTransferRoutes.ReceiverFields,
+                ["BankPosTransactionType.ALL"] = BankPosTransactionTypes.All,
+                ["BankPosRecordStatus.ALL"] = BankPosRecordStatuses.All,
+                ["BankPosEvents.ALL"] = BankPosEvents.All,
+                ["BANK_POS_EVENT_TYPES"] = BankPosEvents.All,
             },
             ["sanction"] = new()
             {
@@ -138,6 +147,12 @@ public class CatalogParityTests
                 ["SubscriptionStatus.TERMINAL_STATES"] = SubscriptionStatuses.TerminalStates,
                 ["SUBSCRIPTION_BILLING_RULE_FIELDS"] = SubscriptionRoutes.BillingRuleFields,
                 ["SUBSCRIPTION_EVENT_TYPES"] = SubscriptionEvents.All,
+                ["SUBSCRIPTION_ROUTING_FIELDS"] = SubscriptionRoutes.RoutingFields,
+                ["SUBSCRIPTION_ROUTING_BLOCK_FIELDS"] = SubscriptionRoutes.RoutingBlockFields,
+                ["SUBSCRIPTION_ROUTING_PIN_BLOCKED_FIELDS"] = SubscriptionRoutes.RoutingPinBlockedFields,
+                ["SubscriptionRouting.FIELDS"] = SubscriptionRoutes.RoutingFields,
+                ["SubscriptionRouting.BLOCK_FIELDS"] = SubscriptionRoutes.RoutingBlockFields,
+                ["SubscriptionRoutingPinBlocked.FIELDS"] = SubscriptionRoutes.RoutingPinBlockedFields,
             },
             ["kyc"] = new()
             {
@@ -149,6 +164,18 @@ public class CatalogParityTests
                 ["SessionType.ALL"] = KycSessionTypes.All,
             },
             ["identity"] = new() { ["IDENTITY_ANALYZE_FIELDS"] = IdentityRoutes.AnalyzeFields },
+            ["fraud"] = new()
+            {
+                ["FRAUD_EVENT_TYPES"] = FraudEvents.All,
+                ["UK_CLAIM_FIELDS"] = FraudUkClaimValues.Fields,
+                ["UK_CLAIM_PAYMENT_FIELDS"] = FraudUkClaimValues.PaymentFields,
+                ["UK_CLAIM_ROLES"] = FraudUkClaimValues.Roles,
+                ["UK_CLAIM_PAYER_TYPES"] = FraudUkClaimValues.PayerTypes,
+                ["UK_CLAIM_REPORTED_BY"] = FraudUkClaimValues.ReportedBy,
+                ["UK_CLAIM_SCAM_TYPES"] = FraudUkClaimValues.ScamTypes,
+                ["UK_CLAIM_SCHEMES"] = FraudUkClaimValues.Schemes,
+                ["UK_CLAIM_DEADLINE_KINDS"] = FraudUkClaimValues.DeadlineKinds,
+            },
             ["payments"] = new()
             {
                 ["ORDER_DETAILS_REQUIRED_FIELDS"] = OrderDetails.RequiredFields,
@@ -165,6 +192,7 @@ public class CatalogParityTests
             },
         };
         foreach (var (route, filters) in BankConnectFilters.All) expected["bank-connect"]["BANK_CONNECT_FILTERS." + route] = filters;
+        foreach (var (route, filters) in BankPosFilters.All) expected["bank-connect"]["BANK_POS_FILTERS." + route] = filters;
         foreach (var (field, values) in SanctionRoutes.ValueSets) expected["sanction"]["SANCTION_VALUE_SETS." + field] = values;
         foreach (var (route, filters) in InsuranceFields.Filters) expected["insurance"]["INSURANCE_FILTERS." + route] = filters;
 
@@ -222,6 +250,19 @@ public class CatalogParityTests
                 ],
             },
             ["payment-links"] = new() { ["BuyerFieldRequirement"] = BuyerFieldRequirements.All },
+            ["bank-connect"] = new()
+            {
+                ["BankCapability"] = BankCapabilities.All,
+                ["BankTransferArrival"] = BankTransferArrivals.All,
+                ["BankFastStatus"] = BankFastStatuses.All,
+                ["BankTransferPreviewNote"] = BankTransferPreviewNotes.All,
+                ["BankPosTransactionType"] = BankPosTransactionTypes.All,
+                ["BankPosChannel"] = BankPosChannels.All,
+                ["BankPosTransactionSource"] = BankPosTransactionSources.All,
+                ["BankPosRecordStatus"] = BankPosRecordStatuses.All,
+                ["BankPosDayStatus"] = BankPosDayStatuses.All,
+            },
+            ["fraud"] = new() { ["FraudEvents"] = FraudEvents.All },
             ["marketplace"] = new()
             {
                 ["MarketplaceDealerStatus"] = MarketplaceDealerStatuses.All,
@@ -259,6 +300,8 @@ public class CatalogParityTests
                 ["BANK_TRANSFER_PAYMENT_PURPOSE_PATTERN"] = ("$pattern", BankTransferRoutes.PaymentPurposePattern),
                 ["BankConnectEvents"] = ("ALL_EVENTS", BankConnectEvents.AllEvents),
                 ["BankTransferEvents"] = ("ALL_EVENTS", BankTransferEvents.AllEvents),
+                ["BankPosEvents"] = ("ALL_EVENTS", BankPosEvents.AllEvents),
+                ["BANK_POS_CARD_BRAND_PATTERN"] = ("$pattern", BankPosFilters.CardBrandPattern),
             },
             ["insurance"] = new()
             {

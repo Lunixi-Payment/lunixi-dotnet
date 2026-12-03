@@ -52,9 +52,11 @@ public sealed class SubscriptionsClient
 
     /// <summary>
     /// Creates a subscription: <c>{ customerId, planId, paymentCardId?, paymentMethodId?, collectionMethod?, priceUpdatePolicy?,
-    /// entitlementPolicy?, billingTimezone?, startsAt?, chargeOnCreate?, billingCycleAnchorOverride?, skipTrial?, metadata? }</c>.
-    /// The <c>Idempotency-Key</c> is required (the argument or the request's own <c>idempotencyKey</c>; both given, they must
-    /// agree); it is sent in the header and the body.
+    /// entitlementPolicy?, billingTimezone?, startsAt?, chargeOnCreate?, billingCycleAnchorOverride?, skipTrial?, metadata?,
+    /// routing? }</c>. The <c>Idempotency-Key</c> is required (the argument or the request's own <c>idempotencyKey</c>; both
+    /// given, they must agree); it is sent in the header and the body. <c>routing</c> (a <see cref="RoutingPin"/>) is stored on
+    /// the subscription and sent with every period charge and retry; these charges have no 3D Secure step, so a <c>STRICT</c>
+    /// target that needs it answers 422 <c>payment.routing.pin_not_eligible</c> and the charge is not retried daily.
     /// </summary>
     public Task<JsonElement> CreateAsync(object request, string? idempotencyKey = null, CancellationToken cancellationToken = default)
     {
@@ -64,6 +66,7 @@ public sealed class SubscriptionsClient
         RouteTableInvoker.Boolean(body, "chargeOnCreate");
         RouteTableInvoker.Boolean(body, "skipTrial");
         RouteTableInvoker.ObjectField(body, "metadata");
+        RoutingPinValidation.Field(body);
         return invoker.DataAsync("create", body: body, idempotencyKey: key, cancellationToken: cancellationToken);
     }
 
@@ -110,6 +113,30 @@ public sealed class SubscriptionsClient
         if (body["behavior"] is { } behavior)
             body["behavior"] = RouteTableInvoker.OneOf(behavior, "behavior", SubscriptionPlanChangeBehaviors.All, upper: true);
         return invoker.DataAsync("changePlan", Id(subscriptionId), body, idempotencyKey: key, cancellationToken: cancellationToken);
+    }
+
+    /// <summary>
+    /// Changes the routing pin of the subscription's charges (<c>POST …/subscriptions/{id}/routing</c>).
+    /// <paramref name="routing"/> null removes the pin (normal routing); <paramref name="reason"/> (at most 500 characters)
+    /// goes to the audit trail. The block mark is cleared and an open invoice held by the old pin is charged again in the
+    /// next retry round. Answers the subscription; read its pin with <see cref="SubscriptionRouting.FromData"/>.
+    /// </summary>
+    public Task<JsonElement> UpdateRoutingAsync(string subscriptionId, RoutingPin? routing, string? reason = null, CancellationToken cancellationToken = default)
+    {
+        JsonNode? pin = null;
+        if (routing is not null)
+        {
+            routing.Validate();
+            pin = JsonNode.Parse(CanonicalJson.Serialize(routing));
+        }
+        var body = new JsonObject { ["routing"] = pin };
+        if (RouteTableInvoker.OptionalText(reason) is { } text)
+        {
+            if (text.Length > 500)
+                throw new LunixiConfigurationException("reason must be at most 500 characters.");
+            body["reason"] = text;
+        }
+        return invoker.DataWithNullsAsync("updateRouting", Id(subscriptionId), body, ["routing"], cancellationToken);
     }
 
     /// <summary>The audit trail of a subscription; filters <c>limit</c>, <c>pageToken</c>.</summary>

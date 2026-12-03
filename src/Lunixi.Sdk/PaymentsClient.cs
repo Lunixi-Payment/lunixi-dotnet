@@ -48,6 +48,11 @@ public sealed class CreateIntentRequest
     /// </summary>
     [JsonConverter(typeof(AscendingInstallmentsConverter))]
     public IReadOnlyList<int>? EnabledInstallments { get; init; }
+    /// <summary>
+    /// Pins the payment to a provider and/or one of your connections (<see cref="RoutingPin"/>). The pin is written to the
+    /// intent; the browser never sees it. <c>STRICT</c>: the form offers only the methods the target supports.
+    /// </summary>
+    public RoutingPin? Routing { get; init; }
     /// <summary>Creates a hosted payment request without collecting card data on the merchant server.</summary>
     public CreateIntentRequest(string amount, string currency, string orderId)
     {
@@ -61,6 +66,7 @@ public sealed class CreateIntentRequest
         if (CustomerId is not null) RequestValidation.Text(CustomerId, "customerId", 256);
         if (Description is not null) RequestValidation.Text(Description, "description", 1024);
         if (EnabledInstallments is not null) RequestValidation.EnabledInstallments(EnabledInstallments);
+        Routing?.Validate();
         foreach (var item in new[] { Buyer, BillingAddress, ShippingAddress })
             if (item is { } value && value.ValueKind != JsonValueKind.Object)
                 throw new LunixiConfigurationException("Buyer and address values must be JSON objects.");
@@ -116,7 +122,13 @@ public sealed class PaymentsClient
     private const string BasePath = "/api/v1/payments";
     private const string BinPath = "/api/v1/bin";
     private readonly LunixiClient client;
-    internal PaymentsClient(LunixiClient client) => this.client = client;
+    internal PaymentsClient(LunixiClient client)
+    {
+        this.client = client;
+        Connections = new PaymentConnectionsClient(client);
+    }
+    /// <summary>Your provider connections, the targets of <see cref="RoutingPin.CredentialId"/>.</summary>
+    public PaymentConnectionsClient Connections { get; }
     /// <summary>
     /// Creates a hosted intent with one persisted idempotency key per checkout attempt. The order details are checked before
     /// sending (<see cref="OrderDetails"/>; <c>buyer.ip</c> may be left out).
@@ -154,7 +166,11 @@ public sealed class PaymentsClient
     /// <summary>Refunds the remaining balance, optionally recording a reason, with no amount field.</summary>
     public Task<LunixiResponse> RefundRemainingAsync(string paymentId, string idempotencyKey, string? reason = null, CancellationToken cancellationToken = default)
         => OperationAsync(paymentId, "refund", idempotencyKey, null, reason, cancellationToken);
-    /// <summary>Voids an authorization using the original payment reference.</summary>
+    /// <summary>
+    /// Voids an authorization using the original payment reference. On a <c>PROCESSING</c> payment with an open request waiting
+    /// for the buyer (Request to Pay approval, bank transfer instruction, QR) it cancels the request; the envelope <c>code</c> is
+    /// one of <see cref="PaymentPendingActionCodes"/>.
+    /// </summary>
     public Task<LunixiResponse> VoidAsync(string paymentId, string idempotencyKey, CancellationToken cancellationToken = default)
     {
         Validation.IdempotencyKey(idempotencyKey);
@@ -171,6 +187,20 @@ public sealed class PaymentsClient
         var query = paymentMethod is null ? "" : "?paymentMethod=" + Uri.EscapeDataString(PaymentMethodValidation.Normalize(paymentMethod));
         return client.SendAsync(HttpMethod.Get, BasePath + "/methods" + query, cancellationToken: cancellationToken);
     }
+    /// <summary>List reward programmes without creating a payment.</summary>
+    public Task<LunixiResponse> ListCardRewardsAsync(object request, CancellationToken cancellationToken = default)
+    {
+        var body = CanonicalJson.Element(request); Validation.Amount(body.GetProperty("amount").GetString()!);
+        return client.SendAsync(HttpMethod.Post, BasePath + "/direct/rewards/options", body, cancellationToken: cancellationToken);
+    }
+
+    /// <summary>Query an expiring reward selection bound to this card and order.</summary>
+    public Task<LunixiResponse> QueryCardRewardsAsync(object request, CancellationToken cancellationToken = default)
+    {
+        var body = CanonicalJson.Element(request); Validation.Amount(body.GetProperty("amount").GetString()!);
+        return client.SendAsync(HttpMethod.Post, BasePath + "/direct/rewards/query", body, cancellationToken: cancellationToken);
+    }
+
     /// <summary>
     /// Starts a payment with any enabled method (<c>POST /api/v1/payments/direct/payment</c>, signed). The idempotency
     /// key is required; reuse it when retrying the same payment. The envelope is returned as it is: <c>data</c> holds
@@ -253,7 +283,8 @@ public sealed class PaymentsClient
         string? multiSellerPolicy = null, CancellationToken cancellationToken = default)
     {
         var body = CardValidation.MarketplaceIntent(request, sellers, multiSellerPolicy);
-        OrderDetails.Require(body, "A marketplace payment intent", checkoutIntent: true); Validation.IdempotencyKey(idempotencyKey);
+        OrderDetails.Require(body, "A marketplace payment intent", checkoutIntent: true);
+        RoutingPinValidation.Field(body); Validation.IdempotencyKey(idempotencyKey);
         return client.SendAsync(HttpMethod.Post, BasePath + "/marketplace/intents", body, idempotencyKey, cancellationToken: cancellationToken);
     }
     /// <summary>

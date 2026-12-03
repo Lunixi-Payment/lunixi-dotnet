@@ -104,7 +104,7 @@ var methods = await lunixi.Payments.ListMethodsAsync();
 | Parçalı ödeme oluşturma/durum/liste/iade ve alıcı aksiyonları | `SplitPaymentRequest`, `lunixi.Payments` |
 | Fraud kararı, işlem olayı (tekli ve toplu) ve karar kayıtları | `lunixi.Fraud` |
 | Webhook doğrulama ve kalıcı tekrar koordinasyonu | `WebhookVerifier`, `IWebhookReplayStore`, `WebhookProcessor` |
-| Cüzdan, banka hesapları (transfer ve döviz dahil), yaptırım taraması, sigorta | `lunixi.Wallet`, `lunixi.BankConnect`, `lunixi.Sanction`, `lunixi.Insurance` |
+| Cüzdan, banka hesapları (transfer, kayıtlı alıcılar, döviz ve POS hesapları dahil), yaptırım taraması, sigorta | `lunixi.Wallet`, `lunixi.BankConnect`, `lunixi.Sanction`, `lunixi.Insurance` |
 | Abonelik, KYC ve kimlik sinyalleri, pazaryeri alt bayileri ve bölünmüş çekimler | `lunixi.Subscriptions`, `lunixi.Kyc`, `lunixi.Identity`, `lunixi.Marketplace` |
 | Diğer açık JSON ürünleri | Açık `SendAsync` çağrıları; tipli servis eşitliği iddiası yoktur |
 | Diğer ikili indirmeler, multipart yüklemeler, tarayıcı checkout oturumu uçları | Bu JSON taşımasıyla uygulanmaz |
@@ -263,6 +263,10 @@ BankConnectWriteResult transfer = await lunixi.BankConnect.Transfers.CreateAsync
 
 `Transfers` (`ListPurposesAsync`, `CreateAsync`, `ListAsync`, `IterateAsync`, `GetAsync`) ve `Fx` (`ListRatesAsync`, `CreateQuoteAsync`, `CreateOrderAsync`, `ListOrdersAsync`, `IterateOrdersAsync`, `GetOrderAsync`) `bank-connect:transfer` kapsamını ve IP izin listesi olan bir anahtarı ister. `CreateAsync` ve `CreateOrderAsync` verdiğiniz `Idempotency-Key` değerini denetler (8–200 yazdırılabilir ASCII karakter) ya da vermediğinizde bir UUID üretir; ağ hatasını veya 5xx yanıtı aynı anahtarla yeniden dener ve kullanılan anahtar (`IdempotencyKey`), `Replayed` ve kayıtla (`Entity`) `BankConnectWriteResult` döndürür. Süreçler arasında güvenle yeniden denemek için ödeme kimliğiniz gibi kendi anahtarınızı verin. Gövdeler `BankTransferRoutes` ile denetlenir; döviz teklifi `sourceAmountMinor` ve `targetAmountMinor` alanlarından tam olarak birini ve iki farklı hesap alır. Doğrulanmış webhook'ları `BankAccountTransactionReceivedData.FromWebhook` (`BankConnectEvents`) ve `BankTransferWebhookData.FromWebhook` (`BankTransferEvents`, `bank_transfer.*`; ödemenin `payment.bank_transfer.*` olaylarından ayrıdır) ile okuyun. Döviz emirlerinin webhook'u yoktur.
 
+Transferin alıcısı tam olarak şunlardan biridir: `receiverIban` (`receiverName` ile), `recipientId` (kayıtlı alıcı) veya `receiverAccountId` (aynı bağlantıdaki kendi hesabınız); `saveRecipient = new { nickname }` alıcıyı banka transferi kabul edince kaydeder. `Transfers.PreviewAsync` hiçbir şey kaydetmeden yolu gösterir (`rail`, `arrival`, `fastStatus`, `notes`: `BankTransferRails`, `BankTransferArrivals`, `BankFastStatuses`, `BankTransferPreviewNotes`); transfer bunu `plannedRail` olarak taşır. `TransferRecipients` (`ListAsync`, `IterateAsync`, `CreateAsync`, `UpdateAsync`, `DeleteAsync`) kayıtlı alıcıları aynı kapsam ve IP kuralıyla yönetir.
+
+`PosAccounts`, `BankCapabilities.PosAcquiring` yeteneği olan bağlantılarda bankanın üye işyeri (POS) kayıtlarını okur: `ListAccountsAsync`, `GetAccountAsync`, `ListTerminalsAsync`, `ListTransactionsAsync` (`from`/`to` en çok 92 gün, `type`, `cardBrand`, tutar aralığı, `provisional`), `ListStatementAsync` (valör tarihleri, iki uç dahil), `GetDaySummaryAsync`, `RequestSyncAsync`; listeler için `Iterate…Async`. Filtreler `BankPosFilters` ile denetlenir. `bank_pos.day_closed` webhook'unu `BankPosDayClosedData.FromWebhook` (`BankPosEvents`) ile okuyun.
+
 ## Yaptırım taraması
 
 ```csharp
@@ -274,6 +278,19 @@ if (!SanctionClient.IsClearScreening(result)) { /* review the matches; the decis
 ```
 
 `lunixi.Sanction` isimleri, cüzdanları, hesapları, işlemleri, kamu ihalesi yasaklarını ve olumsuz medyayı tarar; davranışsal uyarıları değerlendirir, kişi ve kurumları sürekli izlemeye kaydeder; uyarıları, eşleşmeleri, izlenen varlıkları, veri seti güncelliğini, varlık istihbaratını ve engelli listenizi okur. Çağrılar yalnız erişim token'ını taşır (istek başına imza yoktur) ve `sanction:view_results` yetkisini ister. Gövdeler ve filtreler göndermeden önce `SanctionRoutes` ile denetlenir; iç içe `identifiers`, `parties` ve `accounts` listeleri, `anyOf` grupları ve değer kümeleri (`SanctionRoutes.ValueSets`) dahildir. Tarama karar değil eşleşme döndürür: `IsClearScreening` yalnız hiçbir eşleşme veya isabet yoksa ve yanıt kapsam bildiriyorsa `coverageStatus` değeri `COMPLETE` olduğunda true döner. Çalıştırılamayan tarama HTTP 503'tür ve hata fırlatır; `status: "success"` olmayan 2xx yanıt `SanctionScreeningException` fırlatır.
+
+Ülke riski: isim taraması ayrıca `nationality`, `residenceCountry` (kişi) ve `registrationCountry` (kurum) alanlarını ISO 3166-1 alpha-2 kodla alır. Bu alanlar yalnız ülke riski listeleriyle karşılaştırılır, isim eşleştirmesini etkilemez. Yanıttaki `jurisdictionRisk` nesnesi `ruleVersion`, `status` (`ASSESSED`, `NO_COUNTRY`, `UNAVAILABLE`), `subjectCountries`, `matches`, `lists`, `effect` (`REVIEW`, `INFO`, `NONE`) ve `decisionRaised` alanlarını taşır. FATF karşı tedbir çağrısı listesindeki (`FATF_CALL_FOR_ACTION`) ülke "izin ver" kararını incelemeye çevirir (`REVIEW_HIGH_RISK_JURISDICTION`); FATF artırılmış izleme listesi (`FATF_INCREASED_MONITORING`) ve AB yüksek riskli üçüncü ülkeler (`EU_HIGH_RISK_THIRD_COUNTRIES`) yalnız bilgidir. Ülke tek başına engelleme üretmez. Kişi ya da kuruma uymayan alan ve geçersiz kod 400 `sanction.screen_name.failed` ile reddedilir (`details.issues[].code`: `FIELD_NOT_APPLICABLE_FOR_SUBJECT_TYPE`, `NATIONALITY_INVALID`, `RESIDENCE_COUNTRY_INVALID`, `REGISTRATION_COUNTRY_INVALID`). Toplu taramada satırlar ve sütun eşlemesi aynı üç alanı alır.
+
+```csharp
+var result = await lunixi.Sanction.ScreenNameAsync(new { name = "Jane Doe", subjectType = SanctionSubjectTypes.Person, nationality = "TR" });
+// result.GetProperty("jurisdictionRisk"): null on older screenings; effect SanctionJurisdictionRiskEffects.*
+var site = await lunixi.Sanction.ScreenWebsiteAsync(new { website = "https://www.example.com/path" }, "site-check-cust-42");
+// site.GetProperty("domain"), "hits" (matchType: SanctionWebsiteMatchTypes.*), "decision"
+```
+
+Web sitesi taraması host'u kanonik biçimde listelerdeki web siteleriyle karşılaştırır: listelenen host'un kendisi (`EXACT_HOST`) ya da onun alt alan adı (`PARENT_DOMAIN`). Karar `review` ya da `allow` olur, engelleme yoktur. Webhook `sanction.monitoring.jurisdiction_risk_found`: izlediğiniz kişi ya da kurumun ülkesi FATF karşı tedbir çağrısı listesine girdi.
+
+İsim, cüzdan, web sitesi, hesap, işlem ve kamu ihalesi yasağı taramaları isteğe bağlı bir idempotency anahtarı alır; anahtar `Idempotency-Key` başlığıyla gider (boşluksuz 8–120 yazdırılabilir ASCII karakter; aksi hâlde 400 `sanction.idempotency_key.invalid`). Anahtar vermezseniz başlık gönderilmez. Toplu taramada tek tek okunan satır sonucu `jurisdictionRisk[]` (`field`, `country`, `listCode`, `listName`, `effect`, `listDate`) taşıyabilir; satır listesinde bu alan yoktur.
 
 ## Sigorta
 

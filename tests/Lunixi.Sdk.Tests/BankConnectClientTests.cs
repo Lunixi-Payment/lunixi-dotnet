@@ -227,6 +227,220 @@ public class BankConnectClientTests
         Assert.Throws<LunixiWebhookException>(() => BankTransferWebhookData.FromWebhook(Verify(PaymentBankTransferEvents.Underpaid, data)));
     }
 
+    [Fact]
+    public async Task PosAccountReadsAreSignedAndFiltersAreEncoded()
+    {
+        var (client, requests) = RecordingClient.Create(_ => FakeHandler.Json("{\"data\":{\"items\":[{\"acquiringAccountId\":\"pa_1\",\"status\":\"ACTIVE\"}]},\"pageInfo\":{\"hasMore\":false,\"nextCursor\":null}}"));
+        using (client)
+        {
+            var pos = client.BankConnect.PosAccounts;
+            var page = await pos.ListAccountsAsync(new Dictionary<string, object?> { ["connectionId"] = " con_1 ", ["limit"] = 10 });
+            await pos.GetAccountAsync("pa_1");
+            await pos.ListTerminalsAsync("pa_1", new Dictionary<string, object?> { ["cursor"] = "c2" });
+            await pos.ListTransactionsAsync("pa_1", new Dictionary<string, object?>
+            {
+                ["terminalId"] = "term_1",
+                ["from"] = DateTimeOffset.Parse("2026-11-01T00:00:00+03:00"),
+                ["to"] = "2026-11-15T00:00:00Z",
+                ["type"] = new[] { BankPosTransactionTypes.Sale, BankPosTransactionTypes.InstallmentSale },
+                ["cardBrand"] = " visa ",
+                ["minAmountMinor"] = "0",
+                ["maxAmountMinor"] = "100000",
+                ["provisional"] = false,
+            });
+            await pos.ListStatementAsync("pa_1", new Dictionary<string, object?> { ["from"] = new DateOnly(2026, 11, 1), ["to"] = " 2026-12-31 " });
+            await pos.GetDaySummaryAsync("pa_1", "2026-11-14");
+            await pos.GetDaySummaryAsync("pa_1", new DateOnly(2026, 11, 15));
+            await pos.RequestSyncAsync("pa_1");
+
+            Assert.Equal(("pa_1", BankPosRecordStatuses.Active, false), (page.Items[0].GetProperty("acquiringAccountId").GetString(), page.Items[0].GetProperty("status").GetString(), page.HasMore));
+            Assert.Equal(new[]
+            {
+                "GET /api/v1/bank-connect/pos-accounts?limit=10&connectionId=con_1",
+                "GET /api/v1/bank-connect/pos-accounts/pa_1",
+                "GET /api/v1/bank-connect/pos-accounts/pa_1/terminals?cursor=c2",
+                "GET /api/v1/bank-connect/pos-accounts/pa_1/transactions?terminalId=term_1&from=2026-10-31T21%3A00%3A00.000Z&to=2026-11-15T00%3A00%3A00Z&type=SALE%2CINSTALLMENT_SALE&cardBrand=visa&minAmountMinor=0&maxAmountMinor=100000&provisional=false",
+                "GET /api/v1/bank-connect/pos-accounts/pa_1/statement?from=2026-11-01&to=2026-12-31",
+                "GET /api/v1/bank-connect/pos-accounts/pa_1/days/2026-11-14",
+                "GET /api/v1/bank-connect/pos-accounts/pa_1/days/2026-11-15",
+                "POST /api/v1/bank-connect/pos-accounts/pa_1/sync",
+            }, requests.Select(r => r.Method + " " + r.PathAndQuery));
+            Assert.All(requests, request => Assert.True(request.Signed));
+            Assert.Null(requests[7].Body);
+            Assert.Null(requests[7].IdempotencyKey);
+        }
+    }
+
+    [Fact]
+    public async Task PosFilterRulesFailBeforeSending()
+    {
+        var (client, requests) = RecordingClient.Create(_ => FakeHandler.Json());
+        using (client)
+        {
+            var pos = client.BankConnect.PosAccounts;
+            Task Transactions(Dictionary<string, object?> filters) => pos.ListTransactionsAsync("pa_1", filters);
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => pos.ListAccountsAsync(new Dictionary<string, object?> { ["terminalId"] = "term_1" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => pos.ListAccountsAsync(new Dictionary<string, object?> { ["limit"] = 101 }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => pos.ListTerminalsAsync(" "));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => pos.GetAccountAsync(""));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => Transactions(new() { ["type"] = "PURCHASE" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => Transactions(new() { ["cardBrand"] = "VISA-1" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => Transactions(new() { ["minAmountMinor"] = "-1" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => Transactions(new() { ["minAmountMinor"] = 100 }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => Transactions(new() { ["minAmountMinor"] = "500", ["maxAmountMinor"] = "100" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => Transactions(new() { ["from"] = "2026-11-15T00:00:00Z", ["to"] = "2026-11-01T00:00:00Z" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => Transactions(new() { ["from"] = "2026-01-01T00:00:00Z", ["to"] = "2026-04-04T00:00:00Z" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => Transactions(new() { ["provisional"] = "true" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => Transactions(new() { ["bookedFrom"] = "2026-11-01T00:00:00Z" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => pos.ListStatementAsync("pa_1", new Dictionary<string, object?> { ["from"] = "2026/11/01" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => pos.ListStatementAsync("pa_1", new Dictionary<string, object?> { ["type"] = BankPosTransactionTypes.Sale }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => pos.GetDaySummaryAsync("pa_1", "14.11.2026"));
+            Assert.Empty(requests);
+
+            await Transactions(new() { ["from"] = "2026-01-01T00:00:00Z", ["to"] = "2026-04-03T00:00:00Z", ["provisional"] = true, ["limit"] = null });
+            Assert.Single(requests);
+        }
+    }
+
+    [Fact]
+    public async Task TransferPreviewAndReceiverVariantsAreChecked()
+    {
+        var (client, requests) = RecordingClient.Create(request => request.RequestUri!.AbsolutePath.EndsWith("/preview", StringComparison.Ordinal)
+            ? FakeHandler.Json("{\"data\":{\"rail\":\"FAST\",\"arrival\":\"INSTANT\",\"receiverBank\":{\"code\":\"0134\",\"name\":\"Bank\",\"logoUrl\":null},\"receiverIbanMasked\":\"TR33 **** 1326\",\"ownAccount\":null,\"fastStatus\":\"ACTIVE\",\"notes\":[\"fast_participants_unknown\"]}}")
+            : FakeHandler.Json(TransferAnswer, HttpStatusCode.Created));
+        using (client)
+        {
+            var transfers = client.BankConnect.Transfers;
+            var preview = await transfers.PreviewAsync(new { accountId = "acc_1", amountMinor = "150075", receiverIban = " TR330006100519786457841326 ", currency = "try" });
+            await transfers.CreateAsync(new { accountId = "acc_1", recipientId = " rcp_1 ", amountMinor = "150075" }, "payout-1002-attempt");
+            await transfers.CreateAsync(new { accountId = "acc_1", receiverAccountId = "acc_2", amountMinor = "100", saveRecipient = new { nickname = "" } }, "payout-1003-attempt");
+            await transfers.CreateAsync(new
+            {
+                accountId = "acc_1",
+                receiverIban = "TR330006100519786457841326",
+                receiverName = "Ayşe Yılmaz",
+                amountMinor = "100",
+                saveRecipient = new { nickname = " Ayşe " },
+            }, "payout-1004-attempt");
+
+            Assert.Equal((BankTransferRails.Fast, BankTransferArrivals.Instant, BankFastStatuses.Active),
+                (preview.GetProperty("rail").GetString(), preview.GetProperty("arrival").GetString(), preview.GetProperty("fastStatus").GetString()));
+            Assert.Equal(BankTransferPreviewNotes.FastParticipantsUnknown, preview.GetProperty("notes")[0].GetString());
+            Assert.Equal(("POST", "/api/v1/bank-connect/transfers/preview"), (requests[0].Method, requests[0].PathAndQuery));
+            Assert.All(requests, request => Assert.True(request.Signed));
+            Assert.Null(requests[0].IdempotencyKey);
+            Assert.Equal("payout-1002-attempt", requests[1].IdempotencyKey);
+            Assert.Equal("{\"accountId\":\"acc_1\",\"amountMinor\":\"150075\",\"receiverIban\":\"TR330006100519786457841326\",\"currency\":\"TRY\"}", requests[0].Body);
+            Assert.Equal("{\"accountId\":\"acc_1\",\"recipientId\":\"rcp_1\",\"amountMinor\":\"150075\"}", requests[1].Body);
+            Assert.Equal("{\"accountId\":\"acc_1\",\"receiverAccountId\":\"acc_2\",\"amountMinor\":\"100\",\"saveRecipient\":{}}", requests[2].Body);
+            Assert.Equal(
+                "{\"accountId\":\"acc_1\",\"receiverIban\":\"TR330006100519786457841326\",\"receiverName\":\"Ayşe Yılmaz\",\"amountMinor\":\"100\",\"saveRecipient\":{\"nickname\":\"Ayşe\"}}",
+                requests[3].Body);
+
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => transfers.PreviewAsync(new { accountId = "acc_1", amountMinor = "1" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => transfers.PreviewAsync(new { accountId = "acc_1", amountMinor = "1", receiverIban = "TR33", recipientId = "rcp_1" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => transfers.PreviewAsync(new { accountId = "acc_1", amountMinor = "1", recipientId = "rcp_1", receiverName = "Ayşe" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => transfers.PreviewAsync(new { accountId = "acc_1", amountMinor = "1", recipientId = "rcp_1", currency = "TL" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => transfers.CreateAsync(new { accountId = "acc_1", receiverIban = "TR33", amountMinor = "1" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => transfers.CreateAsync(new { accountId = "acc_1", recipientId = "rcp_1", receiverAccountId = "acc_2", amountMinor = "1" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => transfers.CreateAsync(new { accountId = "acc_1", receiverIban = new string('T', 43), receiverName = "Ayşe", amountMinor = "1" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => transfers.CreateAsync(new { accountId = "acc_1", recipientId = "rcp_1", amountMinor = "1", saveRecipient = "yes" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => transfers.CreateAsync(new { accountId = "acc_1", recipientId = "rcp_1", amountMinor = "1", saveRecipient = new { nickname = "n", label = "l" } }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => transfers.CreateAsync(new { accountId = "acc_1", recipientId = "rcp_1", amountMinor = "1", saveRecipient = new { nickname = new string('n', 65) } }));
+            Assert.Equal(4, requests.Count);
+        }
+    }
+
+    [Fact]
+    public async Task TransferRecipientsAreListedCreatedUpdatedAndDeleted()
+    {
+        const string Recipient = "{\"recipientId\":\"rcp_1\",\"ibanMasked\":\"TR33 **** 1326\",\"name\":\"Ayşe Yılmaz\",\"nickname\":null,\"useCount\":0}";
+        var (client, requests) = RecordingClient.Create(request => request.Method == HttpMethod.Get
+            ? FakeHandler.Json("{\"data\":{\"items\":[" + Recipient + "]},\"pageInfo\":{\"hasMore\":true,\"nextCursor\":\"c2\"}}")
+            : request.Method == HttpMethod.Delete
+                ? FakeHandler.Json("{\"data\":{\"deleted\":true}}")
+                : FakeHandler.Json("{\"data\":" + Recipient + "}", request.Method == HttpMethod.Post ? HttpStatusCode.Created : HttpStatusCode.OK));
+        using (client)
+        {
+            var recipients = client.BankConnect.TransferRecipients;
+            var page = await recipients.ListAsync(new Dictionary<string, object?> { ["q"] = " Ayse ", ["limit"] = 20 });
+            var created = await recipients.CreateAsync(new { iban = " TR330006100519786457841326 ", name = " Ayşe Yılmaz ", nickname = " Ayşe " });
+            await recipients.UpdateAsync("rcp_1", new { nickname = "" });
+            await recipients.UpdateAsync("rcp_1", new { name = "Ayşe Yılmaz Kaya" });
+            var deleted = await recipients.DeleteAsync("rcp_1");
+
+            Assert.Equal(("rcp_1", true, "c2"), (page.Items[0].GetProperty("recipientId").GetString(), page.HasMore, page.NextCursor));
+            Assert.Equal("rcp_1", created.GetProperty("recipientId").GetString());
+            Assert.True(deleted.GetProperty("deleted").GetBoolean());
+            Assert.Equal(new[]
+            {
+                "GET /api/v1/bank-connect/transfer-recipients?limit=20&q=Ayse",
+                "POST /api/v1/bank-connect/transfer-recipients",
+                "PATCH /api/v1/bank-connect/transfer-recipients/rcp_1",
+                "PATCH /api/v1/bank-connect/transfer-recipients/rcp_1",
+                "DELETE /api/v1/bank-connect/transfer-recipients/rcp_1",
+            }, requests.Select(r => r.Method + " " + r.PathAndQuery));
+            Assert.All(requests, request => Assert.True(request.Signed));
+            Assert.All(requests, request => Assert.Null(request.IdempotencyKey));
+            Assert.Equal("{\"iban\":\"TR330006100519786457841326\",\"name\":\"Ayşe Yılmaz\",\"nickname\":\"Ayşe\"}", requests[1].Body);
+            Assert.Equal("{\"nickname\":\"\"}", requests[2].Body);
+            Assert.Equal("{\"name\":\"Ayşe Yılmaz Kaya\"}", requests[3].Body);
+            Assert.Null(requests[4].Body);
+
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => recipients.CreateAsync(new { iban = "TR33" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => recipients.CreateAsync(new { iban = "TR33", name = "A" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => recipients.CreateAsync(new { iban = "TR33", name = "Ayşe", nickname = new string('n', 65) }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => recipients.CreateAsync(new { iban = "TR33", name = "Ayşe", bankCode = "0134" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => recipients.UpdateAsync("rcp_1", new { }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => recipients.UpdateAsync("rcp_1", new { iban = "TR33" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => recipients.UpdateAsync("rcp_1", new { name = "A" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => recipients.UpdateAsync("", new { name = "Ayşe" }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => recipients.DeleteAsync(" "));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => recipients.ListAsync(new Dictionary<string, object?> { ["q"] = new string('q', 65) }));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => recipients.ListAsync(new Dictionary<string, object?> { ["status"] = "ACTIVE" }));
+            Assert.Equal(5, requests.Count);
+        }
+    }
+
+    [Fact]
+    public void PosDayClosedWebhookIsRead()
+    {
+        var data = new JsonObject
+        {
+            ["acquiringAccountId"] = "pa_1",
+            ["connectionId"] = "con_1",
+            ["bankEftCode"] = "0134",
+            ["bankName"] = "Bank",
+            ["merchantNumber"] = "000123",
+            ["businessDate"] = "2026-11-14",
+            ["saleCount"] = 12,
+            ["saleAmountMinor"] = "150075",
+            ["refundCount"] = 1,
+            ["refundAmountMinor"] = "2500",
+            ["netAmountMinor"] = "147575",
+            ["commissionAmountMinor"] = "3000",
+            ["currency"] = "TRY",
+        };
+        var day = BankPosDayClosedData.FromWebhook(Verify(BankPosEvents.DayClosed, data));
+        Assert.Equal(("evt_1", "pa_1", "2026-11-14", 12L, "147575", "LIVE"), (day.EventId, day.PosAccountId, day.BusinessDate, day.SaleCount, day.NetAmountMinor, day.Environment));
+        Assert.Equal((1L, "2500", "3000", "000123"), (day.RefundCount, day.RefundAmountMinor, day.CommissionAmountMinor, day.MerchantNumber));
+
+        data["netAmountMinor"] = 147575;
+        Assert.Throws<LunixiWebhookException>(() => BankPosDayClosedData.FromWebhook(Verify(BankPosEvents.DayClosed, data)));
+        data["netAmountMinor"] = "147575";
+        data.Remove("saleCount");
+        Assert.Throws<LunixiWebhookException>(() => BankPosDayClosedData.FromWebhook(Verify(BankPosEvents.DayClosed, data)));
+        Assert.Throws<LunixiWebhookException>(() => BankPosDayClosedData.FromWebhook(Verify(BankTransferEvents.Completed, data)));
+    }
+
+    [Fact]
+    public void PendingActionCodesAreTheGatewayCodes()
+        => Assert.Equal(new[]
+        {
+            "payment.pending_action.cancelled", "payment.pending_action.already_completed", "payment.pending_action.not_cancellable",
+            "payment.pending_action.cancel_unconfirmed", "payment.pending_action.not_open", "payment.pending_action.busy",
+        }, PaymentPendingActionCodes.All);
+
     private static LunixiWebhook Verify(string type, JsonObject data)
     {
         var (raw, headers) = Webhook(type, (JsonObject)data.DeepClone());

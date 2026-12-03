@@ -20,7 +20,7 @@ public static class SplitPaymentFields
     /// </summary>
     public static IReadOnlyList<string> LegBlocks { get; } = Array.AsReadOnly(new[] { "mobileBilling", "wallet", "promissoryNote" });
     /// <summary>Fields of one leg.</summary>
-    public static IReadOnlyList<string> Leg { get; } = Array.AsReadOnly(new[] { "paymentMethod", "cardToken", "amount", "force3D", "installment", "installmentQuoteToken", "mobileBilling", "wallet", "promissoryNote" });
+    public static IReadOnlyList<string> Leg { get; } = Array.AsReadOnly(new[] { "paymentMethod", "cardToken", "card", "cardRewardSelection", "amount", "force3D", "installment", "installmentQuoteToken", "routing", "mobileBilling", "wallet", "promissoryNote" });
     /// <summary>Filters of <c>GET /api/v1/payments/split</c> (<see cref="PaymentsClient.ListSplitsAsync"/>).</summary>
     public static IReadOnlyList<string> ListFilters { get; } = Array.AsReadOnly(new[] { "status", "currency", "createdFrom", "createdTo", "orderId", "ownerRef", "limit", "after" });
 }
@@ -88,8 +88,10 @@ public sealed class SplitPaymentRequest
             throw new LunixiConfigurationException("A split payment must contain one to five legs.");
         var cards = new HashSet<string>(StringComparer.Ordinal); var providers = new HashSet<string>(StringComparer.Ordinal);
         long sum = 0;
+        var index = -1;
         foreach (var leg in legs.EnumerateArray())
         {
+            index++;
             RequestValidation.Fields(leg, LegFields);
             var legAmount = RequestValidation.PositiveAmount(leg, "amount");
             if (sum > amount - legAmount) throw new LunixiConfigurationException("Split leg amounts must sum exactly to totalAmount.");
@@ -97,7 +99,18 @@ public sealed class SplitPaymentRequest
             var method = leg.TryGetProperty("paymentMethod", out _) ? RequestValidation.RequiredText(leg, "paymentMethod", 32) : "CARD";
             if (method == "CARD")
             {
-                var card = RequestValidation.RequiredText(leg, "cardToken", 256);
+                var card = leg.TryGetProperty("card", out var rawCard)
+                    ? "new:" + RequestValidation.RequiredText(rawCard, "cardNumber", 19)
+                    : RequestValidation.RequiredText(leg, "cardToken", 256);
+                if (rawCard.ValueKind != JsonValueKind.Undefined && leg.TryGetProperty("cardToken", out _))
+                    throw new LunixiConfigurationException("A card leg requires either a new card or stored card token.");
+                if (leg.TryGetProperty("cardRewardSelection", out var reward))
+                {
+                    RequestValidation.RequiredText(reward, "selectionId", 36);
+                    RequestValidation.PositiveAmount(reward, "amountMinor");
+                    if (rawCard.ValueKind == JsonValueKind.Undefined || (leg.TryGetProperty("force3D", out var reward3D) && reward3D.ValueKind == JsonValueKind.True))
+                        throw new LunixiConfigurationException("Invalid reward card leg.");
+                }
                 if (!cards.Add(card)) throw new LunixiConfigurationException("A card token cannot appear in more than one leg.");
                 if (MethodBlocks.Any(b => leg.TryGetProperty(b, out _))) throw new LunixiConfigurationException("Card legs cannot contain another payment-method block.");
                 if (leg.TryGetProperty("force3D", out var force))
@@ -111,6 +124,7 @@ public sealed class SplitPaymentRequest
                     if (n >= 2) RequestValidation.RequiredText(leg, "installmentQuoteToken", 4096);
                 }
                 if (leg.TryGetProperty("installmentQuoteToken", out _)) RequestValidation.RequiredText(leg, "installmentQuoteToken", 4096);
+                RoutingPinValidation.Field(leg, $"legs[{index}].routing", PaymentMethods.Card);
             }
             else
             {
@@ -118,13 +132,14 @@ public sealed class SplitPaymentRequest
                 var blockName = PaymentMethodValidation.BlockName(code);
                 if (!MethodBlocks.Contains(blockName))
                     throw new LunixiConfigurationException($"paymentMethod {code} cannot be a split payment leg; a non-card leg carries one of the blocks {string.Join(", ", MethodBlocks)}.");
-                if (new[] { "cardToken", "force3D", "installmentQuoteToken" }.Any(b => leg.TryGetProperty(b, out _)))
+                if (new[] { "cardToken", "card", "cardRewardSelection", "force3D", "installmentQuoteToken" }.Any(b => leg.TryGetProperty(b, out _)))
                     throw new LunixiConfigurationException("Non-card legs cannot contain card-only fields.");
                 if (MethodBlocks.Any(b => b != blockName && leg.TryGetProperty(b, out _))) throw new LunixiConfigurationException("A method leg must contain exactly its own block.");
                 if (!leg.TryGetProperty(blockName, out var block) || block.ValueKind != JsonValueKind.Object)
                     throw new LunixiConfigurationException("The payment method's provider block is required.");
                 RequestValidation.MethodBlock(block, ProviderCodeRule.Required, blockName);
                 var provider = RequestValidation.RequiredText(block, "providerCode", 64);
+                RoutingPinValidation.Field(leg, $"legs[{index}].routing", code, provider);
                 if (!providers.Add(provider))
                     throw new LunixiConfigurationException("Each split leg needs one distinct provider code.");
                 if (code == PaymentMethods.PromissoryNote)

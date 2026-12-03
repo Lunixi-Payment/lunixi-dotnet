@@ -174,7 +174,12 @@ public static class PaymentLinkFields
     /// <summary><c>Idempotency-Key</c> format of the payment-link routes: 8–200 printable ASCII characters, no spaces.</summary>
     public const string IdempotencyKeyPattern = @"^[\x21-\x7E]{8,200}$";
     /// <summary>
-    /// Every field of a payment-link definition. Create bodies carry only these (plus <c>environment</c>) and update bodies
+    /// Fields a create body may carry besides <see cref="Spec"/>: <c>environment</c>. An update body does not take it. The
+    /// routing pin of a link is <c>checkout.routing</c> (create and update).
+    /// </summary>
+    public static IReadOnlyList<string> CreateOnly { get; } = Array.AsReadOnly(new[] { "environment" });
+    /// <summary>
+    /// Every field of a payment-link definition. Create bodies carry only these (plus <see cref="CreateOnly"/>) and update bodies
     /// only these (plus <c>expectedRowVersion</c>); the gateway rejects any other key with 400.
     /// </summary>
     public static IReadOnlyList<string> Spec { get; } = Array.AsReadOnly(new[]

@@ -98,7 +98,8 @@ public static class BankAvailabilities
 
 /// <summary>
 /// What a bank or a connection offers (<c>capabilities</c>). <c>OUTGOING_TRANSFER</c> and <c>FX_EXCHANGE</c> open
-/// <see cref="BankConnectClient.Transfers"/> and <see cref="BankConnectClient.Fx"/>.
+/// <see cref="BankConnectClient.Transfers"/> and <see cref="BankConnectClient.Fx"/>; <c>POS_ACQUIRING</c> opens
+/// <see cref="BankConnectClient.PosAccounts"/>.
 /// </summary>
 public static class BankCapabilities
 {
@@ -112,8 +113,10 @@ public static class BankCapabilities
     public const string OutgoingTransfer = "OUTGOING_TRANSFER";
     /// <summary><c>FX_EXCHANGE</c></summary>
     public const string FxExchange = "FX_EXCHANGE";
+    /// <summary><c>POS_ACQUIRING</c>: the bank's merchant (POS) records are read (<see cref="BankConnectClient.PosAccounts"/>). Cannot be turned off.</summary>
+    public const string PosAcquiring = "POS_ACQUIRING";
     /// <summary>Every capability.</summary>
-    public static IReadOnlyList<string> All { get; } = [AccountList, Balance, Transactions, OutgoingTransfer, FxExchange];
+    public static IReadOnlyList<string> All { get; } = [AccountList, Balance, Transactions, OutgoingTransfer, FxExchange, PosAcquiring];
 }
 
 /// <summary><c>syncStatus</c> of <see cref="BankConnectClient.RequestSyncAsync"/>: <c>QUEUED</c> runs now or already waits, <c>SCHEDULED</c> runs at <c>scheduledAt</c>.</summary>
@@ -186,6 +189,63 @@ public static class BankTransferRails
     public const string Unknown = "UNKNOWN";
     /// <summary>Every rail.</summary>
     public static IReadOnlyList<string> All { get; } = [Internal, Intrabank, Fast, Eft, Unknown];
+}
+
+/// <summary>When a previewed transfer arrives (<c>arrival</c> of <see cref="BankTransferClient.PreviewAsync"/>): <c>INSTANT</c> (own account, same bank, FAST) or <c>BANK_HOURS</c> (EFT).</summary>
+public static class BankTransferArrivals
+{
+    /// <summary><c>INSTANT</c></summary>
+    public const string Instant = "INSTANT";
+    /// <summary><c>BANK_HOURS</c></summary>
+    public const string BankHours = "BANK_HOURS";
+    /// <summary><c>UNKNOWN</c></summary>
+    public const string Unknown = "UNKNOWN";
+    /// <summary>Every arrival.</summary>
+    public static IReadOnlyList<string> All { get; } = [Instant, BankHours, Unknown];
+}
+
+/// <summary>The receiving bank's FAST status in a route preview (<c>fastStatus</c>); <c>UNKNOWN</c> means EFT is used (the safe default).</summary>
+public static class BankFastStatuses
+{
+    /// <summary><c>ACTIVE</c></summary>
+    public const string Active = "ACTIVE";
+    /// <summary><c>NOT_PARTICIPANT</c></summary>
+    public const string NotParticipant = "NOT_PARTICIPANT";
+    /// <summary><c>OUT_OF_SERVICE</c></summary>
+    public const string OutOfService = "OUT_OF_SERVICE";
+    /// <summary><c>UNKNOWN</c></summary>
+    public const string Unknown = "UNKNOWN";
+    /// <summary>Every FAST status.</summary>
+    public static IReadOnlyList<string> All { get; } = [Active, NotParticipant, OutOfService, Unknown];
+}
+
+/// <summary>Machine codes in <c>notes</c> of <see cref="BankTransferClient.PreviewAsync"/>: why a route was chosen. Keep an unknown code.</summary>
+public static class BankTransferPreviewNotes
+{
+    /// <summary><c>own_account_internal</c></summary>
+    public const string OwnAccountInternal = "own_account_internal";
+    /// <summary><c>own_account_other_connection</c></summary>
+    public const string OwnAccountOtherConnection = "own_account_other_connection";
+    /// <summary><c>own_account_currency_mismatch</c></summary>
+    public const string OwnAccountCurrencyMismatch = "own_account_currency_mismatch";
+    /// <summary><c>fast_limit_exceeded</c></summary>
+    public const string FastLimitExceeded = "fast_limit_exceeded";
+    /// <summary><c>fast_receiver_not_participant</c></summary>
+    public const string FastReceiverNotParticipant = "fast_receiver_not_participant";
+    /// <summary><c>fast_receiver_out_of_service</c></summary>
+    public const string FastReceiverOutOfService = "fast_receiver_out_of_service";
+    /// <summary><c>fast_participants_unknown</c></summary>
+    public const string FastParticipantsUnknown = "fast_participants_unknown";
+    /// <summary><c>fast_sender_identity_missing</c></summary>
+    public const string FastSenderIdentityMissing = "fast_sender_identity_missing";
+    /// <summary><c>eft_large_amount_description_required</c></summary>
+    public const string EftLargeAmountDescriptionRequired = "eft_large_amount_description_required";
+    /// <summary>Every note code.</summary>
+    public static IReadOnlyList<string> All { get; } =
+    [
+        OwnAccountInternal, OwnAccountOtherConnection, OwnAccountCurrencyMismatch, FastLimitExceeded, FastReceiverNotParticipant,
+        FastReceiverOutOfService, FastParticipantsUnknown, FastSenderIdentityMissing, EftLargeAmountDescriptionRequired,
+    ];
 }
 
 /// <summary>Where a transfer or an exchange order was started (<c>initiatedVia</c>).</summary>
@@ -271,8 +331,9 @@ public static class BankConnectFilters
 }
 
 /// <summary>
-/// Transfer and exchange routes (<c>/api/v1/bank-connect</c>): the single source of method, path, body fields, query fields
-/// and the <c>Idempotency-Key</c> rule of <see cref="BankTransferClient"/> and <see cref="BankFxClient"/> (the gateway runs
+/// Transfer, saved recipient and exchange routes (<c>/api/v1/bank-connect</c>): the single source of method, path, body fields,
+/// query fields and the <c>Idempotency-Key</c> rule of <see cref="BankTransferClient"/>, <see cref="BankTransferRecipientClient"/>
+/// and <see cref="BankFxClient"/> (the gateway runs
 /// with <c>forbidNonWhitelisted</c>: any other field is a 400). Every route is signed and needs <c>bank-connect:transfer</c>
 /// plus a key with an IP allowlist. The table is the Node SDK's <c>BANK_TRANSFER_ROUTES</c>, row for row, and the shared
 /// catalog's group of the same name.
@@ -291,6 +352,16 @@ public static class BankTransferRoutes
     public const int ReceiverNameMaxLength = 140;
     /// <summary>Longest <c>receiverIban</c> the gateway accepts (spaces included); the service checks the TR IBAN checksum.</summary>
     public const int IbanMaxLength = 42;
+    /// <summary>Longest <c>nickname</c> of a saved recipient, in characters.</summary>
+    public const int RecipientNicknameMaxLength = 64;
+    /// <summary>Longest <c>q</c> filter of <see cref="BankTransferRecipientClient.ListAsync"/>, in characters.</summary>
+    public const int RecipientSearchMaxLength = 64;
+
+    /// <summary>
+    /// The receiver of a transfer or a preview: exactly one of <c>receiverIban</c> (typed IBAN), <c>recipientId</c> (a saved
+    /// recipient) or <c>receiverAccountId</c> (your own account on the same connection: internal transfer).
+    /// </summary>
+    public static IReadOnlyList<string> ReceiverFields { get; } = ["receiverIban", "recipientId", "receiverAccountId"];
 
     private const string Base = "/api/v1/bank-connect";
 
@@ -298,8 +369,10 @@ public static class BankTransferRoutes
     public static IReadOnlyDictionary<string, LunixiRoute> All { get; } = new OrderedRoutes
     {
         ["listTransferPurposes"] = LunixiRoute.Get(Base + "/transfer-purposes").WithQuery("connectionId"),
-        ["createTransfer"] = LunixiRoute.Post(Base + "/transfers").Keyed().WithRequired("accountId", "receiverIban", "receiverName", "amountMinor")
-            .WithOptional("currency", "paymentPurpose", "description"),
+        ["previewTransfer"] = LunixiRoute.Post(Base + "/transfers/preview").WithRequired("accountId", "amountMinor")
+            .WithOptional("receiverIban", "recipientId", "receiverAccountId", "currency"),
+        ["createTransfer"] = LunixiRoute.Post(Base + "/transfers").Keyed().WithRequired("accountId", "amountMinor")
+            .WithOptional("receiverIban", "recipientId", "receiverAccountId", "receiverName", "currency", "paymentPurpose", "description", "saveRecipient"),
         ["listTransfers"] = LunixiRoute.Get(Base + "/transfers").WithQuery("limit", "cursor", "accountId", "status", "createdFrom", "createdTo"),
         ["getTransfer"] = LunixiRoute.Get(Base + "/transfers/:transferId"),
         ["listFxRates"] = LunixiRoute.Get(Base + "/fx/rates").WithQuery("connectionId"),
@@ -307,5 +380,123 @@ public static class BankTransferRoutes
         ["createFxOrder"] = LunixiRoute.Post(Base + "/fx/orders").Keyed().WithRequired("quoteId").WithOptional("description"),
         ["listFxOrders"] = LunixiRoute.Get(Base + "/fx/orders").WithQuery("limit", "cursor", "status"),
         ["getFxOrder"] = LunixiRoute.Get(Base + "/fx/orders/:orderId"),
+        ["listTransferRecipients"] = LunixiRoute.Get(Base + "/transfer-recipients").WithQuery("limit", "cursor", "q"),
+        ["createTransferRecipient"] = LunixiRoute.Post(Base + "/transfer-recipients").WithRequired("iban", "name").WithOptional("nickname"),
+        ["updateTransferRecipient"] = LunixiRoute.Patch(Base + "/transfer-recipients/:recipientId").WithOptional("name", "nickname"),
+        ["deleteTransferRecipient"] = LunixiRoute.Delete(Base + "/transfer-recipients/:recipientId"),
     }.Freeze();
+}
+
+/// <summary>Type of a POS transaction in the bank's records (<c>type</c>); the amount is positive and the direction comes from the type.</summary>
+public static class BankPosTransactionTypes
+{
+    /// <summary><c>SALE</c></summary>
+    public const string Sale = "SALE";
+    /// <summary><c>INSTALLMENT_SALE</c></summary>
+    public const string InstallmentSale = "INSTALLMENT_SALE";
+    /// <summary><c>REFUND</c></summary>
+    public const string Refund = "REFUND";
+    /// <summary><c>VOID</c></summary>
+    public const string Void = "VOID";
+    /// <summary><c>PREAUTH_CLOSE</c></summary>
+    public const string PreauthClose = "PREAUTH_CLOSE";
+    /// <summary><c>BONUS_SALE</c></summary>
+    public const string BonusSale = "BONUS_SALE";
+    /// <summary><c>OTHER</c></summary>
+    public const string Other = "OTHER";
+    /// <summary>Every POS transaction type.</summary>
+    public static IReadOnlyList<string> All { get; } = [Sale, InstallmentSale, Refund, Void, PreauthClose, BonusSale, Other];
+}
+
+/// <summary>How a POS transaction was taken (<c>channel</c>): card present, e-commerce, mail/telephone order (<c>MOTO</c>) or unknown.</summary>
+public static class BankPosChannels
+{
+    /// <summary><c>CARD_PRESENT</c></summary>
+    public const string CardPresent = "CARD_PRESENT";
+    /// <summary><c>ECOMMERCE</c></summary>
+    public const string Ecommerce = "ECOMMERCE";
+    /// <summary><c>MOTO</c></summary>
+    public const string Moto = "MOTO";
+    /// <summary><c>UNKNOWN</c></summary>
+    public const string Unknown = "UNKNOWN";
+    /// <summary>Every channel.</summary>
+    public static IReadOnlyList<string> All { get; } = [CardPresent, Ecommerce, Moto, Unknown];
+}
+
+/// <summary>
+/// Which bank list a POS transaction was read from (<c>source</c>): <c>DAILY</c> (intraday, provisional), <c>END_OF_DAY</c>
+/// (the bank's final record) or <c>FORWARD</c> (the forward value date list).
+/// </summary>
+public static class BankPosTransactionSources
+{
+    /// <summary><c>DAILY</c></summary>
+    public const string Daily = "DAILY";
+    /// <summary><c>END_OF_DAY</c></summary>
+    public const string EndOfDay = "END_OF_DAY";
+    /// <summary><c>FORWARD</c></summary>
+    public const string Forward = "FORWARD";
+    /// <summary>Every source.</summary>
+    public static IReadOnlyList<string> All { get; } = [Daily, EndOfDay, Forward];
+}
+
+/// <summary>Status of a POS account or terminal: <c>MISSING</c> when it is not in the bank's latest list (the record is kept).</summary>
+public static class BankPosRecordStatuses
+{
+    /// <summary><c>ACTIVE</c></summary>
+    public const string Active = "ACTIVE";
+    /// <summary><c>MISSING</c></summary>
+    public const string Missing = "MISSING";
+    /// <summary>Both values.</summary>
+    public static IReadOnlyList<string> All { get; } = [Active, Missing];
+}
+
+/// <summary>End-of-day read status of one POS account day (<c>status</c> of <see cref="BankPosClient.GetDaySummaryAsync(string, string, CancellationToken)"/>).</summary>
+public static class BankPosDayStatuses
+{
+    /// <summary><c>PENDING</c></summary>
+    public const string Pending = "PENDING";
+    /// <summary><c>COMPLETE</c></summary>
+    public const string Complete = "COMPLETE";
+    /// <summary><c>FAILED</c></summary>
+    public const string Failed = "FAILED";
+    /// <summary>Every day status.</summary>
+    public static IReadOnlyList<string> All { get; } = [Pending, Complete, Failed];
+}
+
+/// <summary>
+/// POS account webhook event types (product <c>BANK_CONNECT</c>), delivered in the same signed envelope as every Lunixi
+/// webhook (verify with <see cref="WebhookVerifier"/>, read with <see cref="BankPosDayClosedData.FromWebhook"/>).
+/// </summary>
+public static class BankPosEvents
+{
+    /// <summary>
+    /// <c>bank_pos.day_closed</c>: a POS account's day closed, that is the bank's end of day was read for the first time. Once
+    /// per account and day, usually after 01:30 the next day.
+    /// </summary>
+    public const string DayClosed = "bank_pos.day_closed";
+    /// <summary>Subscription pattern covering every POS account event.</summary>
+    public const string AllEvents = "bank_pos.*";
+    /// <summary>Every POS account event type.</summary>
+    public static IReadOnlyList<string> All { get; } = [DayClosed];
+}
+
+/// <summary>
+/// Query filters of the POS account lists (<see cref="BankPosClient"/>; the gateway rejects any other with 400) and their
+/// limits. The filter lists are the Node SDK's <c>BANK_POS_FILTERS</c>.
+/// </summary>
+public static class BankPosFilters
+{
+    /// <summary>Widest <c>from</c> … <c>to</c> window of one POS transaction request, in days.</summary>
+    public const int TransactionRangeMaxDays = 92;
+    /// <summary><c>cardBrand</c> filter: 1–16 letters, such as <c>VISA</c>, <c>MASTERCARD</c>, <c>TROY</c> or <c>AMEX</c>.</summary>
+    public const string CardBrandPattern = "^[A-Za-z]{1,16}$";
+
+    /// <summary>Filters by list route name.</summary>
+    public static IReadOnlyDictionary<string, IReadOnlyList<string>> All { get; } = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+    {
+        ["listPosAccounts"] = ["limit", "cursor", "connectionId"],
+        ["listPosTerminals"] = ["limit", "cursor"],
+        ["listPosTransactions"] = ["limit", "cursor", "terminalId", "from", "to", "type", "cardBrand", "minAmountMinor", "maxAmountMinor", "provisional"],
+        ["listPosStatement"] = ["limit", "cursor", "terminalId", "from", "to"],
+    };
 }

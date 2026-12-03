@@ -134,7 +134,7 @@ public sealed class LunixiClient : IDisposable
     /// can classify every attempt itself.
     /// </summary>
     internal async Task<LunixiResponse> SendCoreAsync(HttpMethod method, string path, object? body, string? idempotencyKey,
-        bool signed, int maxIdempotencyKeyLength, CancellationToken cancellationToken, bool retry = true)
+        bool signed, int maxIdempotencyKeyLength, CancellationToken cancellationToken, bool retry = true, string? actorId = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(method);
@@ -160,7 +160,7 @@ public sealed class LunixiClient : IDisposable
             var payload = await ReadJsonAsync(response, token, cancellationToken, write).ConfigureAwait(false);
             if (Money.IsFiatRoute(uri.AbsolutePath)) Money.ValidateResponse(payload, write);
             return new LunixiResponse((int)response.StatusCode, payload, Header(response, "x-request-id"));
-        }, cancellationToken, retry).ConfigureAwait(false);
+        }, cancellationToken, retry, actorId).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -218,6 +218,36 @@ public sealed class LunixiClient : IDisposable
         }
     }
 
+    /// <summary>
+    /// PUT of one bulk screening file part to its signed storage URL: only the body and its length, never the access token
+    /// or the signature. Returns the part's ETag, verbatim. Not retried.
+    /// </summary>
+    internal async Task<string> PutBatchPartAsync(Uri url, ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        using var request = new HttpRequestMessage(HttpMethod.Put, url) { Content = new ReadOnlyMemoryContent(content) };
+        request.Content.Headers.ContentLength = content.Length;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(options.Timeout);
+        HttpResponseMessage response;
+        try { response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false); }
+        catch (Exception ex) when ((ex is HttpRequestException or OperationCanceledException) && !cancellationToken.IsCancellationRequested)
+        { throw new LunixiTransportException("Batch file upload to storage failed or timed out. Upload the file again."); }
+        using (response)
+        {
+            if (response.IsSuccessStatusCode)
+            {
+                var etag = response.Headers.ETag?.ToString() ?? Header(response, "etag");
+                if (string.IsNullOrEmpty(etag)) throw new LunixiStorageUploadException((int)response.StatusCode, "STORAGE_ETAG_MISSING");
+                return etag;
+            }
+            var text = "";
+            try { text = Encoding.UTF8.GetString(await ReadBytesAsync(response, 64 * 1024, timeout.Token, cancellationToken, false).ConfigureAwait(false)); }
+            catch (LunixiTransportException) { }
+            throw new LunixiStorageUploadException((int)response.StatusCode, StorageErrorCode(text));
+        }
+    }
+
     /// <summary>S3-compatible storage answers errors as XML: <c>&lt;Error&gt;&lt;Code&gt;AccessDenied&lt;/Code&gt;…</c>.</summary>
     private static string? StorageErrorCode(string text)
     {
@@ -226,7 +256,8 @@ public sealed class LunixiClient : IDisposable
     }
 
     private async Task<TResult> ExecuteAsync<TResult>(HttpMethod method, Uri uri, byte[]? bytes, string? idempotencyKey, bool signed, string accept,
-        Func<HttpResponseMessage, CancellationToken, bool, Task<TResult>> success, CancellationToken cancellationToken, bool retry = true)
+        Func<HttpResponseMessage, CancellationToken, bool, Task<TResult>> success, CancellationToken cancellationToken, bool retry = true,
+        string? actorId = null)
     {
         var write = method != HttpMethod.Get && method != HttpMethod.Head;
         var retryable = retry && (!write || idempotencyKey is not null);
@@ -236,6 +267,8 @@ public sealed class LunixiClient : IDisposable
             var token = await TokenAsync(cancellationToken).ConfigureAwait(false);
             using var request = Request(method, uri, bytes, signed, idempotencyKey, accept);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            // The person in the organization acting, on endpoints that record a person's action.
+            if (actorId is not null) request.Headers.TryAddWithoutValidation("X-Actor-Id", actorId);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(options.Timeout);
             HttpResponseMessage response;

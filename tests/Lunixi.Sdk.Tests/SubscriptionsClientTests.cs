@@ -17,7 +17,7 @@ public class SubscriptionsClientTests
         }
         Assert.Equal(LunixiRoute.KeyRequired, SubscriptionRoutes.All["create"].IdempotencyKeyRule);
         Assert.Equal("/api/panel/v1/subscriptions/portal/links", SubscriptionRoutes.All["portal.createPortalLink"].Path);
-        Assert.Equal(23, SubscriptionEvents.All.Count);
+        Assert.Equal(24, SubscriptionEvents.All.Count);
         Assert.True(SubscriptionStatuses.IsActive(SubscriptionStatuses.PastDue));
         Assert.False(SubscriptionStatuses.IsActive("PAUSED"));
         Assert.True(SubscriptionStatuses.IsTerminal(JsonDocument.Parse("{\"status\":\"CANCELED\"}").RootElement));

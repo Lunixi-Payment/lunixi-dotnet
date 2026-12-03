@@ -29,6 +29,12 @@ public sealed class InstallmentOptionsRequest
     [JsonConverter(typeof(AscendingInstallmentsConverter))]
     public IReadOnlyList<int>? EnabledInstallments { get; init; }
 
+    /// <summary>
+    /// The same pin you will charge with: the table is computed for the pinned target (<c>STRICT</c>: only the installments
+    /// it is authorized for) and the quote token is bound to the pin; another pin answers 422 <c>installment.quote.pin_mismatch</c>.
+    /// </summary>
+    public RoutingPin? Routing { get; init; }
+
     /// <summary>Starts a request with a positive minor-unit amount and a three-letter currency.</summary>
     public InstallmentOptionsRequest(string amount, string currency)
     {
@@ -43,6 +49,7 @@ public sealed class InstallmentOptionsRequest
         if (Installment is < 1 or > 36) throw new LunixiConfigurationException("Installment must be between one and 36.");
         if (CardBrand is not null) RequestValidation.Text(CardBrand, "cardBrand", 64);
         if (EnabledInstallments is not null) RequestValidation.EnabledInstallments(EnabledInstallments);
+        Routing?.Validate();
     }
 
     /// <summary>Returns no card digits.</summary>

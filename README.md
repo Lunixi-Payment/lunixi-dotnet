@@ -250,6 +250,10 @@ BankConnectWriteResult transfer = await lunixi.BankConnect.Transfers.CreateAsync
 
 `Transfers` (`ListPurposesAsync`, `CreateAsync`, `ListAsync`, `IterateAsync`, `GetAsync`) and `Fx` (`ListRatesAsync`, `CreateQuoteAsync`, `CreateOrderAsync`, `ListOrdersAsync`, `IterateOrdersAsync`, `GetOrderAsync`) need the `bank-connect:transfer` scope and a key with an IP allowlist. `CreateAsync` and `CreateOrderAsync` check your `Idempotency-Key` (8–200 printable ASCII characters) or generate a UUID when you pass none, retry a network error or a 5xx with the same key, and return `BankConnectWriteResult` with the key used (`IdempotencyKey`), `Replayed` and the record (`Entity`). Pass your own key, such as your payout id, to retry safely across processes. Bodies are checked against `BankTransferRoutes`; a quote takes exactly one of `sourceAmountMinor` and `targetAmountMinor` and two different accounts. Read verified webhooks with `BankAccountTransactionReceivedData.FromWebhook` (`BankConnectEvents`) and `BankTransferWebhookData.FromWebhook` (`BankTransferEvents`, `bank_transfer.*`; distinct from the payment `payment.bank_transfer.*` events). Exchange orders have no webhook.
 
+A transfer's receiver is exactly one of `receiverIban` (with `receiverName`), `recipientId` (a saved recipient) or `receiverAccountId` (your own account on the same connection); `saveRecipient = new { nickname }` saves the receiver once the bank accepts the transfer. `Transfers.PreviewAsync` shows the route (`rail`, `arrival`, `fastStatus`, `notes`: `BankTransferRails`, `BankTransferArrivals`, `BankFastStatuses`, `BankTransferPreviewNotes`) without storing anything; the transfer carries it as `plannedRail`. `TransferRecipients` (`ListAsync`, `IterateAsync`, `CreateAsync`, `UpdateAsync`, `DeleteAsync`) keeps saved recipients under the same scope and IP rule.
+
+`PosAccounts` reads the bank's merchant (POS) records on connections with `BankCapabilities.PosAcquiring`: `ListAccountsAsync`, `GetAccountAsync`, `ListTerminalsAsync`, `ListTransactionsAsync` (`from`/`to` at most 92 days apart, `type`, `cardBrand`, amount range, `provisional`), `ListStatementAsync` (value dates, both inclusive), `GetDaySummaryAsync`, `RequestSyncAsync`, with `Iterate…Async` for the lists; filters are checked against `BankPosFilters`. Read the `bank_pos.day_closed` webhook with `BankPosDayClosedData.FromWebhook` (`BankPosEvents`).
+
 ## Sanctions screening
 
 ```csharp
@@ -261,6 +265,19 @@ if (!SanctionClient.IsClearScreening(result)) { /* review the matches; the decis
 ```
 
 `lunixi.Sanction` screens names, wallets, accounts, transactions, public procurement bans and adverse media, evaluates behavioural alerts, registers subjects for ongoing monitoring and reads alerts, matches, monitored entities, dataset freshness, entity intelligence and your deny list. Calls carry the access token only (no per-request signature) and need the `sanction:view_results` permission. Bodies and filters are checked against `SanctionRoutes` before sending, including the nested `identifiers`, `parties` and `accounts` lists, the `anyOf` groups and the value sets (`SanctionRoutes.ValueSets`). Screening returns matches, not verdicts: `IsClearScreening` is true only without any match or hit and, when the answer reports coverage, with `coverageStatus` `COMPLETE`. A screening that cannot run is HTTP 503 and throws; a 2xx answer that is not `status: "success"` throws `SanctionScreeningException`.
+
+Country risk: name screening also takes `nationality`, `residenceCountry` (a person) and `registrationCountry` (an organization), ISO 3166-1 alpha-2, compared only with the country risk lists and never read by name matching. The answer's `jurisdictionRisk` holds `ruleVersion`, `status` (`ASSESSED`, `NO_COUNTRY`, `UNAVAILABLE`), `subjectCountries`, `matches`, `lists`, `effect` (`REVIEW`, `INFO`, `NONE`) and `decisionRaised`. A country on the FATF call-for-action list (`FATF_CALL_FOR_ACTION`) turns an `allow` into a `review` (`REVIEW_HIGH_RISK_JURISDICTION`); the FATF increased-monitoring list (`FATF_INCREASED_MONITORING`) and the EU high-risk third countries (`EU_HIGH_RISK_THIRD_COUNTRIES`) are information only; a country never blocks. A field that does not apply to the subject type, or an invalid code, is refused with 400 `sanction.screen_name.failed` (`details.issues[].code`: `FIELD_NOT_APPLICABLE_FOR_SUBJECT_TYPE`, `NATIONALITY_INVALID`, `RESIDENCE_COUNTRY_INVALID`, `REGISTRATION_COUNTRY_INVALID`). Bulk rows and column mapping take the same three fields.
+
+```csharp
+var result = await lunixi.Sanction.ScreenNameAsync(new { name = "Jane Doe", subjectType = SanctionSubjectTypes.Person, nationality = "TR" });
+// result.GetProperty("jurisdictionRisk"): null on older screenings; effect SanctionJurisdictionRiskEffects.*
+var site = await lunixi.Sanction.ScreenWebsiteAsync(new { website = "https://www.example.com/path" }, "site-check-cust-42");
+// site.GetProperty("domain"), "hits" (matchType: SanctionWebsiteMatchTypes.*), "decision"
+```
+
+Website screening compares the host in canonical form with the websites on the lists: the listed host itself (`EXACT_HOST`) or a subdomain of it (`PARENT_DOMAIN`). The decision is `review` or `allow`, never a block. Webhook `sanction.monitoring.jurisdiction_risk_found`: a monitored subject's country entered the FATF call-for-action list.
+
+The name, wallet, website, account, transaction and public procurement ban screenings take an optional idempotency key, sent as the `Idempotency-Key` header (8–120 printable ASCII characters without spaces; otherwise 400 `sanction.idempotency_key.invalid`); without one no header is sent. A bulk result row read one by one may carry `jurisdictionRisk[]` (`field`, `country`, `listCode`, `listName`, `effect`, `listDate`); the row list does not.
 
 ## Insurance
 
@@ -346,7 +363,7 @@ var onboardingUrl = MarketplaceDealerOnboarding.Url(link);
 | Fraud decisions, transaction event ingest (single and batch), decision logs | `lunixi.Fraud` |
 | Webhooks | `WebhookVerifier`, `IWebhookReplayStore`, `WebhookProcessor` |
 | Wallet: end users, wallets, transfers, withdrawals, top-ups, payments, QR codes, bulk payouts | `lunixi.Wallet` |
-| Bank accounts (banks, connections, accounts, balances, transactions), outgoing transfers, currency exchange | `lunixi.BankConnect`, `.Transfers`, `.Fx` |
+| Bank accounts (banks, connections, accounts, balances, transactions), outgoing transfers and route preview, saved recipients, currency exchange, POS accounts (bank records) | `lunixi.BankConnect`, `.Transfers`, `.TransferRecipients`, `.Fx`, `.PosAccounts` |
 | Sanctions screening, ongoing monitoring, entity intelligence, deny list | `lunixi.Sanction` |
 | Insurance products, quotes, orders, premium payment, policies and their PDFs, leads, reconciliation | `lunixi.Insurance` |
 | Subscriptions with plans, customers, saved cards, invoices, the customer portal, products, features, add-ons and usage | `lunixi.Subscriptions` and its sub-clients |
@@ -409,3 +426,7 @@ Tests use offline HTTP handlers, a Node.js Ed25519/JSON.stringify fixture, exist
 The runnable ASP.NET Core sample now exposes authenticated `POST /checkout/{orderId}/form` for embedded HTML by default; `?mode=hosted` uses the validated backend URL. The existing `/checkout/{orderId}` JSON contract is retained. `Lunixi.AspNetCoreSample.CheckoutPresentation` contains the renderer and URL validator. `DEMO_API_TOKEN` remains strictly server-to-server: never send it to browser JavaScript. Your merchant checkout controller must authenticate the customer, verify order ownership and native CSRF before proxying/rendering this response. This sample does not implement customer login or a production tenant authorization model.
 
 Before upgrading from 0.x, follow [the money-string migration](MIGRATION-1.0.md).
+
+### Card rewards
+
+See [Card rewards](docs/card-rewards.md) for signed balance queries, approved reward selections on direct or split payments, and allocation reporting.

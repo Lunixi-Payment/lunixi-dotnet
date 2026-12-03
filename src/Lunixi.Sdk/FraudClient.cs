@@ -20,14 +20,16 @@ public sealed class FraudEvaluateRequest
     public override string ToString() => "FraudEvaluateRequest { RequestData = [REDACTED] }";
 }
 
-/// <summary>Fraud evaluation, event ingest and persisted decision logs.</summary>
+/// <summary>Fraud evaluation, event ingest, persisted decision logs and UK APP reimbursement claims (<see cref="UkClaims"/>).</summary>
 public sealed class FraudClient
 {
     /// <summary>Most events one <see cref="RecordEventBatchAsync"/> call accepts; the gateway refuses the whole batch above it.</summary>
     public const int EventBatchLimit = 500;
     private static readonly string[] DecisionFilters = ["paymentId", "decision", "integrationMode", "productContext", "limit", "cursor"];
     private readonly LunixiClient client;
-    internal FraudClient(LunixiClient client) => this.client = client;
+    internal FraudClient(LunixiClient client) { this.client = client; UkClaims = new FraudUkClaimsClient(client); }
+    /// <summary>UK APP reimbursement claims: <see cref="FraudUkClaimsClient.OpenAsync"/>.</summary>
+    public FraudUkClaimsClient UkClaims { get; }
     /// <summary>Evaluates a public fraud request. A decision is not a payment authorization or capture.</summary>
     public Task<LunixiResponse> EvaluateAsync(FraudEvaluateRequest request, CancellationToken cancellationToken = default)
     {

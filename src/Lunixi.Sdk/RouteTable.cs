@@ -46,6 +46,8 @@ public sealed class LunixiRoute
     public bool OptionalBody { get; private set; }
     /// <summary>True when the route accepts any scalar filter (no filter list).</summary>
     public bool AnyQuery { get; private set; }
+    /// <summary>True when the call carries <c>X-Actor-Id</c>, the person in the organization acting (the sanction bulk screening writes).</summary>
+    public bool ActorId { get; private set; }
     /// <summary>Body fields the call cannot do without.</summary>
     public IReadOnlyList<string> Required { get; private set; } = [];
     /// <summary>Other body fields the gateway accepts.</summary>
@@ -73,6 +75,7 @@ public sealed class LunixiRoute
     internal LunixiRoute AsFree() => Copy(route => route.Free = true);
     internal LunixiRoute WithOptionalBody() => Copy(route => route.OptionalBody = true);
     internal LunixiRoute WithAnyQuery() => Copy(route => route.AnyQuery = true);
+    internal LunixiRoute WithActor() => Copy(route => route.ActorId = true);
     internal LunixiRoute WithRequired(params string[] fields) => Copy(route => route.Required = Array.AsReadOnly(fields));
     internal LunixiRoute WithOptional(params string[] fields) => Copy(route => route.Optional = Array.AsReadOnly(fields));
     internal LunixiRoute WithAnyOf(params string[] fields) => Copy(route => route.AnyOf = Array.AsReadOnly(fields));

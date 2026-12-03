@@ -1,5 +1,7 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Lunixi;
 
@@ -34,6 +36,14 @@ public sealed class SanctionScreeningException : LunixiApiException
 public sealed class SanctionClient
 {
     private static readonly string[] BlockingDecisions = ["block", "blocked", "reject", "rejected", "review", "hit", "escalate"];
+    private static readonly Regex MinorPattern = new("^(0|[1-9][0-9]*)$", RegexOptions.CultureInvariant);
+    private const int ScreeningKeyMaxLength = 120;
+    private static readonly Regex ScreeningKeyPattern = new("^[\\x21-\\x7E]{8,120}$", RegexOptions.CultureInvariant);
+    private static readonly Dictionary<string, string> BatchFileTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".csv"] = "text/csv",
+        [".xlsx"] = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    };
     private readonly LunixiClient client;
     internal SanctionClient(LunixiClient client) => this.client = client;
 
@@ -62,14 +72,49 @@ public sealed class SanctionClient
 
     /// <summary>
     /// Screens a person or organization: <c>{ name, subjectType?, country?, dateOfBirth?, identifiers? ([{ type, value }]),
-    /// riskDomains?, mode?, threshold?, customerReference? }</c>.
+    /// riskDomains?, mode?, threshold?, customerReference?, nationality?, residenceCountry?, registrationCountry? }</c>.
+    /// <c>nationality</c> and <c>residenceCountry</c> (a person) and <c>registrationCountry</c> (an organization) are ISO 3166-1
+    /// alpha-2 codes read only by the country risk lists, never by name matching; the answer's <c>jurisdictionRisk</c> reports
+    /// them. A field that does not apply to the subject type is refused with 400 <c>sanction.screen_name.failed</c>, details.issues[].code <c>FIELD_NOT_APPLICABLE_FOR_SUBJECT_TYPE</c>. A country on
+    /// the FATF call-for-action list turns an allow into a review (<c>REVIEW_HIGH_RISK_JURISDICTION</c>); a country never blocks.
     /// </summary>
     public Task<JsonElement> ScreenNameAsync(object request, CancellationToken cancellationToken = default)
         => ScreeningAsync("screenName", request, cancellationToken);
 
+    /// <summary>
+    /// <see cref="ScreenNameAsync(object, CancellationToken)"/> with an <c>Idempotency-Key</c> header (8–120 printable ASCII
+    /// characters without spaces; <see langword="null"/> sends none).
+    /// </summary>
+    public Task<JsonElement> ScreenNameAsync(object request, string? idempotencyKey, CancellationToken cancellationToken = default)
+        => KeyedScreeningAsync("screenName", request, idempotencyKey, cancellationToken);
+
     /// <summary>Screens a crypto wallet address (exact match against listed addresses): <c>{ walletAddress, chain?, mode?, customerReference? }</c>.</summary>
     public Task<JsonElement> ScreenWalletAsync(object request, CancellationToken cancellationToken = default)
         => ScreeningAsync("screenWallet", request, cancellationToken);
+
+    /// <summary>
+    /// <see cref="ScreenWalletAsync(object, CancellationToken)"/> with an <c>Idempotency-Key</c> header (8–120 printable ASCII
+    /// characters without spaces; <see langword="null"/> sends none).
+    /// </summary>
+    public Task<JsonElement> ScreenWalletAsync(object request, string? idempotencyKey, CancellationToken cancellationToken = default)
+        => KeyedScreeningAsync("screenWallet", request, idempotencyKey, cancellationToken);
+
+    /// <summary>
+    /// Screens a website or host against the websites of the active list publication: <c>{ website, customerReference? }</c>
+    /// (<c>website</c>: a URL or host, at most 2048 characters). The host is compared in canonical form (lower case, punycode,
+    /// no <c>www.</c>, port or path): a hit is the listed host itself (<c>EXACT_HOST</c>) or a subdomain of it
+    /// (<c>PARENT_DOMAIN</c>). The answer carries <c>screeningRequestId, website, domain, matched, riskScore, decision</c>
+    /// (<c>review</c> or <c>allow</c>, never a block), <c>hits</c> and the publication evidence.
+    /// </summary>
+    public Task<JsonElement> ScreenWebsiteAsync(object request, CancellationToken cancellationToken = default)
+        => ScreeningAsync("screenWebsite", request, cancellationToken);
+
+    /// <summary>
+    /// <see cref="ScreenWebsiteAsync(object, CancellationToken)"/> with an <c>Idempotency-Key</c> header (8–120 printable ASCII
+    /// characters without spaces; <see langword="null"/> sends none).
+    /// </summary>
+    public Task<JsonElement> ScreenWebsiteAsync(object request, string? idempotencyKey, CancellationToken cancellationToken = default)
+        => KeyedScreeningAsync("screenWebsite", request, idempotencyKey, cancellationToken);
 
     /// <summary>
     /// Screens a bank account or IBAN against your own deny list and account risk data (no list publication):
@@ -79,11 +124,25 @@ public sealed class SanctionClient
         => ScreeningAsync("screenAccount", request, cancellationToken);
 
     /// <summary>
+    /// <see cref="ScreenAccountAsync(object, CancellationToken)"/> with an <c>Idempotency-Key</c> header (8–120 printable ASCII
+    /// characters without spaces; <see langword="null"/> sends none).
+    /// </summary>
+    public Task<JsonElement> ScreenAccountAsync(object request, string? idempotencyKey, CancellationToken cancellationToken = default)
+        => KeyedScreeningAsync("screenAccount", request, idempotencyKey, cancellationToken);
+
+    /// <summary>
     /// Screens every party and account of a transaction against one list publication: <c>{ transactionType?, direction?,
     /// amount?, currency?, channel?, occurredAt?, parties?, accounts?, metadataJson? }</c> with at least one party or account.
     /// </summary>
     public Task<JsonElement> ScreenTransactionAsync(object request, CancellationToken cancellationToken = default)
         => ScreeningAsync("screenTransaction", request, cancellationToken);
+
+    /// <summary>
+    /// <see cref="ScreenTransactionAsync(object, CancellationToken)"/> with an <c>Idempotency-Key</c> header (8–120 printable
+    /// ASCII characters without spaces; <see langword="null"/> sends none).
+    /// </summary>
+    public Task<JsonElement> ScreenTransactionAsync(object request, string? idempotencyKey, CancellationToken cancellationToken = default)
+        => KeyedScreeningAsync("screenTransaction", request, idempotencyKey, cancellationToken);
 
     /// <summary>
     /// Screens public procurement debarment lists by name and TCKN/VKN (at least one of <c>entityName</c>, <c>tckn</c>,
@@ -92,6 +151,13 @@ public sealed class SanctionClient
     /// </summary>
     public Task<JsonElement> ScreenPublicProcurementBanAsync(object request, CancellationToken cancellationToken = default)
         => ScreeningAsync("screenPublicProcurementBan", request, cancellationToken);
+
+    /// <summary>
+    /// <see cref="ScreenPublicProcurementBanAsync(object, CancellationToken)"/> with an <c>Idempotency-Key</c> header (8–120 printable ASCII
+    /// characters without spaces; <see langword="null"/> sends none).
+    /// </summary>
+    public Task<JsonElement> ScreenPublicProcurementBanAsync(object request, string? idempotencyKey, CancellationToken cancellationToken = default)
+        => KeyedScreeningAsync("screenPublicProcurementBan", request, idempotencyKey, cancellationToken);
 
     /// <summary>Screens adverse media; it runs only when your adverse-media policy is enabled.</summary>
     public Task<JsonElement> ScreenAdverseMediaAsync(object request, CancellationToken cancellationToken = default)
@@ -195,10 +261,227 @@ public sealed class SanctionClient
     public IAsyncEnumerable<JsonElement> IterateBlacklistEntriesAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
         => RouteRequest.IterateAsync(ListBlacklistEntriesAsync, filters, cancellationToken);
 
+    // Bulk screening: writes need sanction:batch_screen and an actor id, sent as X-Actor-Id (the person in your organization
+    // acting; required with an API key). Reads need sanction:batch_view. Heavy writes may answer 503
+    // sanction.batch.capacity_busy with Retry-After.
+
+    /// <summary>The lists a bulk screening job can cover: <c>{lists}</c>.</summary>
+    public async Task<JsonElement> ListCatalogAsync(string? riskDomain = null, CancellationToken cancellationToken = default)
+        => (await BatchAsync("listCatalog", null, null, Filters(("riskDomain", riskDomain)), null, null, cancellationToken).ConfigureAwait(false)).Data;
+
+    /// <summary>
+    /// Opens a job (<c>DRAFT</c>): <c>name</c>, optional <c>retentionDays</c> (1–90, default 30), <c>defaultSubjectType</c>,
+    /// <c>listScope</c>, <c>headlineGroups</c>. Returns <c>{batch}</c>. <paramref name="idempotencyKey"/> (8–128 printable
+    /// characters) makes a retry return the same job; when null a random key is sent.
+    /// </summary>
+    public async Task<JsonElement> CreateBatchAsync(object request, string actorId, string? idempotencyKey = null, CancellationToken cancellationToken = default)
+        => (await BatchAsync("createBatch", null, request, null, actorId, idempotencyKey ?? "sanction-batch-" + Guid.NewGuid().ToString("D"),
+            cancellationToken).ConfigureAwait(false)).Data;
+
+    /// <summary>Adds API rows to a <c>DRAFT</c> job: <c>chunkNo</c> (0–99) and <c>rows</c> (at most 5000).</summary>
+    public Task<JsonElement> AppendBatchRowsAsync(string batchId, object request, string actorId, CancellationToken cancellationToken = default)
+        => WriteAsync("appendBatchRows", batchId, request, actorId, cancellationToken);
+
+    /// <summary>File upload, step 1: <c>fileName</c>, <c>contentType</c>, <c>bytes</c>, <c>sha256</c> → <c>uploadId</c>, <c>parts</c>.</summary>
+    public Task<JsonElement> CreateBatchUploadSessionAsync(string batchId, object request, string actorId, CancellationToken cancellationToken = default)
+        => WriteAsync("createBatchUploadSession", batchId, request, actorId, cancellationToken);
+
+    /// <summary>File upload, last step: <c>uploadId</c> and <c>parts</c> (<c>[{partNo, etag}]</c>).</summary>
+    public Task<JsonElement> CompleteBatchUploadAsync(string batchId, object request, string actorId, CancellationToken cancellationToken = default)
+        => WriteAsync("completeBatchUpload", batchId, request, actorId, cancellationToken);
+
+    /// <summary>
+    /// Uploads a <c>.csv</c> or <c>.xlsx</c> file in one call: its sha256, the upload session, a PUT of every part to its signed
+    /// URL and the completion. The PUTs go straight to the storage host with only the body, never the access token. A failed
+    /// PUT is not retried and the upload is not completed; upload again (a new session replaces the open one).
+    /// </summary>
+    public async Task<JsonElement> UploadBatchFileAsync(string batchId, string path, string actorId, CancellationToken cancellationToken = default)
+    {
+        var actor = Actor(actorId);
+        var name = Path.GetFileName(path);
+        if (!BatchFileTypes.TryGetValue(Path.GetExtension(name), out var type))
+            throw new LunixiConfigurationException("The batch file must end in .csv or .xlsx.");
+        byte[] content;
+        try { content = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new LunixiConfigurationException("The batch file cannot be read."); }
+        if (content.Length == 0) throw new LunixiConfigurationException("The batch file is empty.");
+        var session = await CreateBatchUploadSessionAsync(batchId, new Dictionary<string, object?>
+        {
+            ["fileName"] = name,
+            ["contentType"] = type,
+            ["bytes"] = content.LongLength,
+            ["sha256"] = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant(),
+        }, actor, cancellationToken).ConfigureAwait(false);
+        var parts = UploadParts(session, content.LongLength);
+        var uploaded = new List<Dictionary<string, object?>>();
+        var offset = 0;
+        foreach (var (partNo, url, bytes) in parts)
+        {
+            var etag = await client.PutBatchPartAsync(url, content.AsMemory(offset, bytes), cancellationToken).ConfigureAwait(false);
+            uploaded.Add(new Dictionary<string, object?> { ["partNo"] = partNo, ["etag"] = etag });
+            offset += bytes;
+        }
+        var uploadId = session.GetProperty("uploadId").GetString();
+        return await CompleteBatchUploadAsync(batchId, new Dictionary<string, object?> { ["uploadId"] = uploadId, ["parts"] = uploaded },
+            actor, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Confirms which file column is which field: <c>mapping</c> and optional <c>defaultSubjectType</c>. Returns <c>{batch}</c>.</summary>
+    public Task<JsonElement> SetBatchColumnMappingAsync(string batchId, object request, string actorId, CancellationToken cancellationToken = default)
+        => WriteAsync("setBatchColumnMapping", batchId, request, actorId, cancellationToken);
+
+    /// <summary>Validation summary: <c>status</c>, <c>counts</c>, <c>invalidByReason</c>, <c>samples</c>.</summary>
+    public Task<JsonElement> GetBatchValidationAsync(string batchId, CancellationToken cancellationToken = default)
+        => ReadAsync("getBatchValidation", batchId, cancellationToken);
+
+    /// <summary>What the job will cost: <c>estimateRows</c>, <c>estimateAmountMinor</c>, <c>unitFeeMinor</c>, <c>currency</c>, <c>pricingSource</c>.</summary>
+    public Task<JsonElement> GetBatchEstimateAsync(string batchId, CancellationToken cancellationToken = default)
+        => ReadAsync("getBatchEstimate", batchId, cancellationToken);
+
+    /// <summary>Queues the job, confirming the shown <c>estimateAmountMinor</c> (409 <c>sanction.batch.estimate_mismatch</c> when it changed).</summary>
+    public Task<JsonElement> SubmitBatchAsync(string batchId, string estimateAmountMinor, string actorId, CancellationToken cancellationToken = default)
+    {
+        if (estimateAmountMinor is null || !MinorPattern.IsMatch(estimateAmountMinor))
+            throw new LunixiConfigurationException("estimateAmountMinor must be the estimate's integer string in minor units.");
+        return WriteAsync("submitBatch", batchId, new Dictionary<string, object?> { ["confirmEstimate"] = true, ["estimateAmountMinor"] = estimateAmountMinor },
+            actorId, cancellationToken);
+    }
+
+    /// <summary>Cancels the job; rows screened before stay billed. Returns <c>{batch, note}</c>.</summary>
+    public Task<JsonElement> CancelBatchAsync(string batchId, string actorId, string? reason = null, CancellationToken cancellationToken = default)
+        => WriteAsync("cancelBatch", batchId, Reason(reason), actorId, cancellationToken);
+
+    /// <summary>Your jobs, newest first; filters <c>limit</c>, <c>cursor</c>, <c>status</c> (one or a list).</summary>
+    public async Task<LunixiPage> ListBatchesAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => new(await BatchAsync("listBatches", null, null, filters, null, null, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>Every job of <see cref="ListBatchesAsync"/>, page by page.</summary>
+    public IAsyncEnumerable<JsonElement> IterateBatchesAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => RouteRequest.IterateAsync(ListBatchesAsync, filters, cancellationToken);
+
+    /// <summary>One job: <c>{batch}</c>.</summary>
+    public Task<JsonElement> GetBatchAsync(string batchId, CancellationToken cancellationToken = default)
+        => ReadAsync("getBatch", batchId, cancellationToken);
+
+    /// <summary>
+    /// Result rows without hits; filters <c>limit</c>, <c>cursor</c>, <c>decision</c>, <c>tier</c>, <c>group</c>, <c>listId</c>,
+    /// <c>basis</c>, <c>customerReference</c>, <c>status</c> (<c>decision</c> and <c>status</c>: one or a list).
+    /// </summary>
+    public async Task<LunixiPage> ListBatchResultsAsync(string batchId, IReadOnlyDictionary<string, object?>? filters = null,
+        CancellationToken cancellationToken = default)
+        => new(await BatchAsync("listBatchResults", Ids(("batchId", batchId)), null, filters, null, null, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>Every row of <see cref="ListBatchResultsAsync"/>, page by page.</summary>
+    public IAsyncEnumerable<JsonElement> IterateBatchResultsAsync(string batchId, IReadOnlyDictionary<string, object?>? filters = null,
+        CancellationToken cancellationToken = default)
+        => RouteRequest.IterateAsync((page, token) => ListBatchResultsAsync(batchId, page, token), filters, cancellationToken);
+
+    /// <summary>One result row with its hits: <c>{row}</c>; <paramref name="rowNo"/> starts at 1.</summary>
+    public async Task<JsonElement> GetBatchResultRowAsync(string batchId, int rowNo, CancellationToken cancellationToken = default)
+    {
+        if (rowNo < 1) throw new LunixiConfigurationException("rowNo must be a positive integer.");
+        var ids = Ids(("batchId", batchId), ("rowNo", rowNo.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        return (await BatchAsync("getBatchResultRow", ids, null, null, null, null, cancellationToken).ConfigureAwait(false)).Data;
+    }
+
+    /// <summary>
+    /// A signed report URL (300 s): <c>url</c>, <c>expiresAt</c>, <c>sha256</c>, <c>bytes</c>, <c>fileName</c>.
+    /// <paramref name="format"/> is one of <see cref="SanctionBatchReportFormats"/>; <paramref name="lang"/> (<c>tr</c>, <c>en</c>) picks the pdf language.
+    /// </summary>
+    public async Task<JsonElement> GetBatchReportUrlAsync(string batchId, string format, string? lang = null, CancellationToken cancellationToken = default)
+    {
+        if (!SanctionBatchReportFormats.All.Contains(format))
+            throw new LunixiConfigurationException("format must be one of " + string.Join(", ", SanctionBatchReportFormats.All) + ".");
+        if (lang is not null && lang is not ("tr" or "en")) throw new LunixiConfigurationException("lang must be tr or en.");
+        var ids = Ids(("batchId", batchId), ("format", format));
+        return (await BatchAsync("getBatchReportUrl", ids, null, Filters(("lang", lang)), null, null, cancellationToken).ConfigureAwait(false)).Data;
+    }
+
+    /// <summary>Erases the job's rows, results and reports now. Returns <c>{certificate}</c>.</summary>
+    public Task<JsonElement> EraseBatchAsync(string batchId, string actorId, string? reason = null, CancellationToken cancellationToken = default)
+        => WriteAsync("eraseBatch", batchId, Reason(reason), actorId, cancellationToken);
+
+    /// <summary>The erasure certificate of an erased job: <c>{certificate}</c>.</summary>
+    public Task<JsonElement> GetBatchErasureCertificateAsync(string batchId, CancellationToken cancellationToken = default)
+        => ReadAsync("getBatchErasureCertificate", batchId, cancellationToken);
+
     // Requests
+
+    private async Task<JsonElement> WriteAsync(string routeName, string batchId, object request, string actorId, CancellationToken cancellationToken)
+        => (await BatchAsync(routeName, Ids(("batchId", batchId)), request, null, actorId, null, cancellationToken).ConfigureAwait(false)).Data;
+
+    private async Task<JsonElement> ReadAsync(string routeName, string batchId, CancellationToken cancellationToken)
+        => (await BatchAsync(routeName, Ids(("batchId", batchId)), null, null, null, null, cancellationToken).ConfigureAwait(false)).Data;
+
+    /// <summary>Sends one bulk screening route: X-Actor-Id and Idempotency-Key only where the route takes them.</summary>
+    private Task<LunixiResponse> BatchAsync(string routeName, IReadOnlyDictionary<string, string?>? ids, object? body,
+        IReadOnlyDictionary<string, object?>? query, string? actorId, string? idempotencyKey, CancellationToken cancellationToken)
+    {
+        var route = SanctionRoutes.All[routeName];
+        var actor = route.ActorId ? Actor(actorId) : null;
+        var key = route.IdempotencyKey ? idempotencyKey : null;
+        var path = RouteRequest.FillPath(route, ids) + RouteRequest.Query(query, route.Query, routeName, ListText);
+        var payload = route.Method == "GET" ? null : Body(routeName, route, body ?? new Dictionary<string, object?>());
+        return client.SendCoreAsync(route.HttpMethod, path, payload, key, false, Validation.MaxIdempotencyKeyLength, cancellationToken,
+            actorId: actor);
+    }
+
+    private static string Actor(string? actorId) => Validation.ActorId(actorId, "the person in your organization acting");
+
+    private static Dictionary<string, object?> Reason(string? reason)
+        => reason is null ? new Dictionary<string, object?>() : new Dictionary<string, object?> { ["reason"] = reason };
+
+    private static IReadOnlyDictionary<string, string?> Ids(params (string Name, string? Value)[] values)
+        => values.ToDictionary(value => value.Name, value => value.Value, StringComparer.Ordinal);
+
+    /// <summary>One value or a list of strings, sent comma-separated (the gateway splits it).</summary>
+    private static string ListText(string key, object value)
+        => value is IEnumerable<string> list ? string.Join(',', list.Select(entry => entry.Trim()).Where(entry => entry.Length > 0))
+            : RouteRequest.ScalarText("sanction", key, value);
+
+    /// <summary>The session's parts, used only if they are 1..n with http(s) URLs adding up to the file.</summary>
+    private static List<(long PartNo, Uri Url, int Bytes)> UploadParts(JsonElement session, long size)
+    {
+        var parts = new List<(long, Uri, int)>();
+        var usable = session.ValueKind == JsonValueKind.Object && LunixiClient.Property(session, "uploadId") is { Length: > 0 }
+            && session.TryGetProperty("parts", out var list) && list.ValueKind == JsonValueKind.Array && list.GetArrayLength() > 0;
+        long total = 0;
+        if (usable)
+        {
+            var expected = 1L;
+            foreach (var part in session.GetProperty("parts").EnumerateArray())
+            {
+                if (part.ValueKind != JsonValueKind.Object || !part.TryGetProperty("partNo", out var partNo) || !partNo.TryGetInt64(out var number)
+                    || number != expected++ || LunixiClient.Property(part, "url") is not { } url
+                    || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)
+                    || !part.TryGetProperty("bytes", out var bytes) || !bytes.TryGetInt32(out var length) || length < 1)
+                { usable = false; break; }
+                parts.Add((number, uri, length));
+                total += length;
+            }
+        }
+        if (!usable || total != size) throw new LunixiConfigurationException("The batch upload session did not return usable upload parts.");
+        return parts;
+    }
 
     private async Task<JsonElement> ScreeningAsync(string routeName, object request, CancellationToken cancellationToken)
         => Screened(await SendAsync(routeName, null, request, null, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>
+    /// A screening with the optional <c>Idempotency-Key</c> of the name, wallet, website, account, transaction and public procurement ban
+    /// screenings: 8–120 printable ASCII characters (the gateway answers 400 <c>sanction.idempotency_key.invalid</c> otherwise).
+    /// </summary>
+    private async Task<JsonElement> KeyedScreeningAsync(string routeName, object request, string? idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        if (idempotencyKey is null) return await ScreeningAsync(routeName, request, cancellationToken).ConfigureAwait(false);
+        if (!ScreeningKeyPattern.IsMatch(idempotencyKey))
+            throw new LunixiConfigurationException("Idempotency-Key of a screening must be 8-120 printable ASCII characters without spaces.");
+        var route = SanctionRoutes.All[routeName];
+        var payload = Body(routeName, route, request);
+        return Screened(await client.SendCoreAsync(route.HttpMethod, RouteRequest.FillPath(route, null), payload, idempotencyKey, false,
+            ScreeningKeyMaxLength, cancellationToken).ConfigureAwait(false));
+    }
 
     private async Task<LunixiPage> PageAsync(string routeName, IReadOnlyDictionary<string, object?>? filters, CancellationToken cancellationToken)
         => new(await SendAsync(routeName, null, null, filters, cancellationToken).ConfigureAwait(false));

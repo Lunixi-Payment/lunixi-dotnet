@@ -46,15 +46,24 @@ internal sealed class RouteTableInvoker
         CancellationToken cancellationToken)
         => MergeRoot((await SendAsync(routeName, ids, body, null, null, cancellationToken).ConfigureAwait(false)).Envelope);
 
+    /// <summary>
+    /// The envelope's <c>data</c>; the body fields named in <paramref name="nullFields"/> are sent as an explicit JSON
+    /// <c>null</c> when given as null (other null fields are left out), and a required one is then present.
+    /// </summary>
+    internal async Task<JsonElement> DataWithNullsAsync(string routeName, IReadOnlyDictionary<string, string?>? ids, JsonObject body,
+        IReadOnlyList<string> nullFields, CancellationToken cancellationToken = default)
+        => (await SendAsync(routeName, ids, body, null, null, cancellationToken, nullFields).ConfigureAwait(false)).Data;
+
     internal async Task<LunixiResponse> SendAsync(string routeName, IReadOnlyDictionary<string, string?>? ids, object? body,
-        IReadOnlyDictionary<string, object?>? query, string? idempotencyKey, CancellationToken cancellationToken)
+        IReadOnlyDictionary<string, object?>? query, string? idempotencyKey, CancellationToken cancellationToken,
+        IReadOnlyList<string>? nullFields = null)
     {
         var route = routes[routeName];
         var path = RouteRequest.FillPath(route, ids);
         var key = RouteRequest.Key(route, idempotencyKey, routeName);
         var allowed = route.AnyQuery ? query?.Keys.ToArray() ?? [] : route.Query;
         var queryText = RouteRequest.Query(query, allowed, routeName);
-        var payload = Payload(routeName, route, body);
+        var payload = Payload(routeName, route, body, nullFields ?? []);
         var money = Money.IsWireMoneyRoute(route.Path);
         if (money)
         {
@@ -76,11 +85,14 @@ internal sealed class RouteTableInvoker
     /// The body of a route: the row's fields (unknown refused, required present), a free object, or nothing. With
     /// <c>optionalBody</c> an empty body is sent as no body.
     /// </summary>
-    private static JsonObject? Payload(string routeName, LunixiRoute route, object? body)
+    private static JsonObject? Payload(string routeName, LunixiRoute route, object? body, IReadOnlyList<string> nullFields)
     {
         if (route.Required.Count + route.Optional.Count > 0)
         {
-            var plain = RouteRequest.Fields(RouteRequest.ObjectOf(body, routeName + " body"), route.Required, route.Optional, route.AnyOf, routeName);
+            var explicitNull = nullFields.Where(field => body is JsonObject json && json.ContainsKey(field) && json[field] is null).ToArray();
+            var required = route.Required.Where(field => !explicitNull.Contains(field)).ToArray();
+            var plain = RouteRequest.Fields(RouteRequest.ObjectOf(body, routeName + " body"), required, route.Optional, route.AnyOf, routeName);
+            foreach (var field in explicitNull) plain[field] = null;
             return route.OptionalBody && plain.Count == 0 ? null : plain;
         }
         if (route.Free)

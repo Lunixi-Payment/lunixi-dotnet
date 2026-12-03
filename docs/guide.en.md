@@ -92,7 +92,7 @@ Set `CreateIntentRequest.Preauth = true` for authorization followed by capture/v
 | Split create/status/list/refund and customer actions | `SplitPaymentRequest`, `lunixi.Payments` |
 | Fraud evaluation, transaction event ingest, decision logs | `lunixi.Fraud` |
 | Webhook verification and durable replay coordination | `WebhookVerifier`, `IWebhookReplayStore`, `WebhookProcessor` |
-| Wallet, bank accounts with transfers and currency exchange, sanctions screening, insurance | `lunixi.Wallet`, `lunixi.BankConnect`, `lunixi.Sanction`, `lunixi.Insurance` |
+| Wallet, bank accounts with transfers, saved recipients, currency exchange and POS accounts, sanctions screening, insurance | `lunixi.Wallet`, `lunixi.BankConnect`, `lunixi.Sanction`, `lunixi.Insurance` |
 | Subscriptions, KYC and identity signals, marketplace sub-dealers and split charges | `lunixi.Subscriptions`, `lunixi.Kyc`, `lunixi.Identity`, `lunixi.Marketplace` |
 | Other public JSON products | Explicit `SendAsync` calls; typed parity is not claimed |
 
