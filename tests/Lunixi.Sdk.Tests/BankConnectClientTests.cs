@@ -434,6 +434,63 @@ public class BankConnectClientTests
     }
 
     [Fact]
+    public void ProviderChangedWebhookIsRead()
+    {
+        var data = new JsonObject
+        {
+            ["previousConnectionId"] = "con_old",
+            ["connectionId"] = "con_new",
+            ["bankEftCode"] = "0134",
+            ["bankName"] = "Bank",
+            ["previousProviderCode"] = "AGGREGATOR_A",
+            ["providerCode"] = "BANK_B",
+            ["providerDisplayName"] = "Bank B",
+            ["status"] = "ACTIVE",
+            ["accountLinks"] = new JsonArray
+            {
+                new JsonObject { ["fromAccountId"] = "acc_old", ["toAccountId"] = "acc_new", ["matchedBy"] = "IBAN" },
+                new JsonObject { ["fromAccountId"] = "acc_old2", ["toAccountId"] = "acc_new2", ["matchedBy"] = "ACCOUNT_NUMBER" },
+            },
+            ["changedAt"] = "2026-12-04T10:00:00.000Z",
+        };
+        var changed = BankConnectionProviderChangedData.FromWebhook(Verify(BankConnectionEvents.ProviderChanged, data));
+        Assert.Equal(("evt_1", "con_old", "con_new", "AGGREGATOR_A", "BANK_B", "Bank B"),
+            (changed.EventId, changed.PreviousConnectionId, changed.ConnectionId, changed.PreviousProviderCode, changed.ProviderCode, changed.ProviderDisplayName));
+        Assert.Equal(("0134", "Bank", BankConnectionStatuses.Active, "2026-12-04T10:00:00.000Z", "LIVE"),
+            (changed.BankEftCode, changed.BankName, changed.Status, changed.ChangedAt, changed.Environment));
+        Assert.Equal(
+            new[] { new BankConnectionAccountLink("acc_old", "acc_new", BankAccountLinkMatchedBy.Iban), new BankConnectionAccountLink("acc_old2", "acc_new2", BankAccountLinkMatchedBy.AccountNumber) },
+            changed.AccountLinks);
+        Assert.DoesNotContain("acc_old", changed.ToString(), StringComparison.Ordinal);
+
+        data["providerDisplayName"] = null;
+        data["accountLinks"] = new JsonArray();
+        changed = BankConnectionProviderChangedData.FromWebhook(Verify(BankConnectionEvents.ProviderChanged, data));
+        Assert.Null(changed.ProviderDisplayName);
+        Assert.Empty(changed.AccountLinks);
+
+        data.Remove("connectionId");
+        Assert.Throws<LunixiWebhookException>(() => BankConnectionProviderChangedData.FromWebhook(Verify(BankConnectionEvents.ProviderChanged, data)));
+        Assert.Throws<LunixiWebhookException>(() => BankConnectionProviderChangedData.FromWebhook(Verify(BankPosEvents.DayClosed, data)));
+    }
+
+    [Fact]
+    public void ProviderChoiceValuesAreTheGatewayValues()
+    {
+        Assert.Equal(new[] { "BANK_DIRECT", "AGGREGATOR", "SIMULATOR" }, BankProviderKinds.All);
+        Assert.Equal(new[] { "MANUAL", "API" }, BankOnboardingModes.All);
+        Assert.Equal(new[] { "ENABLED", "DISABLED", "SETUP_REQUIRED", "BANK_DENIED", "UNAVAILABLE" }, BankCapabilityStatuses.All);
+        Assert.Equal(new[] { "merchant_disabled", "credential_fields", "signing_certificate", "provider_denied", "not_supported_by_provider" }, BankCapabilityStatusReasons.All);
+        Assert.Equal("provider_migrated", BankConnectionStatusReasons.ProviderMigrated);
+        Assert.Equal(new[] { "IBAN", "ACCOUNT_NUMBER" }, BankAccountLinkMatchedBy.All);
+        Assert.Equal(("bank_connection.provider_changed", "bank_connection.*"), (BankConnectionEvents.ProviderChanged, BankConnectionEvents.AllEvents));
+        Assert.Equal(new[] { "bank_connection.provider_changed" }, BankConnectionEvents.All);
+        Assert.Equal(
+            new[] { "bank_connect.capability.disabled", "bank_connect.capability.in_use_by_collection", "bank_connect.connection.provider_not_available" },
+            BankConnectErrorCodes.All);
+    }
+
+    [Fact]
     public void PendingActionCodesAreTheGatewayCodes()
         => Assert.Equal(new[]
         {

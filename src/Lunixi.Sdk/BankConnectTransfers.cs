@@ -46,7 +46,8 @@ public sealed class BankConnectWriteResult
 /// answers <c>SUBMITTED</c> and the transfer is queued for the bank. Follow it with <see cref="GetAsync"/> or the
 /// <c>bank_transfer.*</c> webhooks (<see cref="BankTransferEvents"/>). The rail (own account, same bank, FAST or EFT) is set
 /// when the transfer is created (<c>plannedRail</c>); <see cref="PreviewAsync"/> shows it beforehand. Lunixi does not check the
-/// balance: the bank decides.
+/// balance: the bank decides. When you turned <c>OUTGOING_TRANSFER</c> off for the connection the answer is 409
+/// <see cref="BankConnectErrorCodes.CapabilityDisabled"/>.
 /// <para>
 /// The receiver is exactly one of <c>receiverIban</c> (a typed IBAN), <c>recipientId</c> (a saved recipient, see
 /// <see cref="BankConnectClient.TransferRecipients"/>) or <c>receiverAccountId</c> (your own account on the same connection:
@@ -185,7 +186,8 @@ public sealed class BankTransferRecipientClient
 /// currencies; same scope and IP allowlist rule as transfers. Flow: <see cref="ListRatesAsync"/> (optional) →
 /// <see cref="CreateQuoteAsync"/> → <see cref="CreateOrderAsync"/> with the quote id before <c>quote.expiresAt</c> (the bank
 /// sets the validity, see <c>validForSeconds</c>). The order is <c>SUBMITTED</c>; follow it with <see cref="GetOrderAsync"/>.
-/// There is no webhook for exchange orders.
+/// There is no webhook for exchange orders. When you turned <c>FX_EXCHANGE</c> off for the connection the answer is 409
+/// <see cref="BankConnectErrorCodes.CapabilityDisabled"/>.
 /// </summary>
 public sealed class BankFxClient
 {

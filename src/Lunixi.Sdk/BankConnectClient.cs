@@ -43,7 +43,13 @@ public sealed class BankConnectClient
     /// <summary>Currency exchange between two of your accounts on one connection (<c>bank-connect:transfer</c>).</summary>
     public BankFxClient Fx { get; }
 
-    /// <summary>The bank catalogue: whether each bank can be connected and what is read from it; filters <c>limit</c>, <c>cursor</c>.</summary>
+    /// <summary>
+    /// The bank catalogue: whether each bank can be connected and what is read from it; filters <c>limit</c>, <c>cursor</c>. Each
+    /// bank's <c>providers</c> lists the ways it can be connected, the recommended one first (<c>providerCode</c>,
+    /// <c>displayName</c>, <c>kind</c> from <see cref="BankProviderKinds"/>, <c>capabilities</c>, <c>onboardingMode</c> from
+    /// <see cref="BankOnboardingModes"/>, <c>recommended</c>); it is empty for a <c>COMING_SOON</c> bank. The bank's own
+    /// <c>capabilities</c> are the recommended provider's. The provider is chosen in the Lunixi dashboard.
+    /// </summary>
     public Task<LunixiPage> ListBanksAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
         => PageAsync("/banks", "listBanks", filters, cancellationToken);
 
@@ -51,7 +57,12 @@ public sealed class BankConnectClient
     public IAsyncEnumerable<JsonElement> IterateBanksAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
         => RouteRequest.IterateAsync(ListBanksAsync, filters, cancellationToken);
 
-    /// <summary>Your bank connections, newest first; filters <c>limit</c>, <c>cursor</c>, <c>status</c> (one value or a list), <c>bankId</c>.</summary>
+    /// <summary>
+    /// Your bank connections, newest first; filters <c>limit</c>, <c>cursor</c>, <c>status</c> (one value or a list), <c>bankId</c>.
+    /// A connection carries <c>providerCode</c> and <c>providerDisplayName</c> when known, <c>capabilities</c> (only the features
+    /// that are on) and <c>capabilityStatus</c>: one row per feature with <c>capability</c>, <c>status</c>
+    /// (<see cref="BankCapabilityStatuses"/>), <c>reason</c> (<see cref="BankCapabilityStatusReasons"/>) and <c>since</c>.
+    /// </summary>
     public Task<LunixiPage> ListConnectionsAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
         => PageAsync("/connections", "listConnections", filters, cancellationToken);
 

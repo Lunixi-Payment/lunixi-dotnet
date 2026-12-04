@@ -228,3 +228,73 @@ public sealed class BankPosDayClosedData
     /// <summary>Returns no account or amount data.</summary>
     public override string ToString() => "BankPosDayClosedData { Data = [REDACTED] }";
 }
+
+/// <summary>One account of a provider change (<c>accountLinks[]</c> of <see cref="BankConnectionProviderChangedData"/>).</summary>
+/// <param name="FromAccountId">The account id on the previous connection.</param>
+/// <param name="ToAccountId">The same account's id on the new connection.</param>
+/// <param name="MatchedBy">How the two were matched: a <see cref="BankAccountLinkMatchedBy"/> value.</param>
+public sealed record BankConnectionAccountLink(string? FromAccountId, string? ToAccountId, string? MatchedBy);
+
+/// <summary>
+/// The <c>data</c> of a verified <c>bank_connection.provider_changed</c> webhook (<see cref="BankConnectionEvents.ProviderChanged"/>):
+/// a connection was moved to another provider of the same bank. The previous connection is <c>DISCONNECTED</c>
+/// (<see cref="BankConnectionStatusReasons.ProviderMigrated"/>); replace its connection and account ids with the new ones from
+/// <see cref="AccountLinks"/>. Fields without a value are null. Deduplicate on <see cref="EventId"/>: it is the same on every redelivery.
+/// </summary>
+public sealed class BankConnectionProviderChangedData
+{
+    /// <summary>The event id (the envelope's <c>id</c>).</summary>
+    public string EventId { get; }
+    /// <summary><c>TEST</c> or <c>LIVE</c>, when the envelope carries it.</summary>
+    public string? Environment { get; }
+    /// <summary>The connection that was replaced.</summary>
+    public string PreviousConnectionId { get; }
+    /// <summary>The new connection.</summary>
+    public string ConnectionId { get; }
+    /// <summary>The bank's EFT code.</summary>
+    public string? BankEftCode { get; }
+    /// <summary>The bank's name.</summary>
+    public string? BankName { get; }
+    /// <summary>The previous connection's provider code.</summary>
+    public string? PreviousProviderCode { get; }
+    /// <summary>The new connection's provider code.</summary>
+    public string? ProviderCode { get; }
+    /// <summary>The new provider's display name.</summary>
+    public string? ProviderDisplayName { get; }
+    /// <summary>The new connection's <see cref="BankConnectionStatuses"/> value, for example <c>ACTIVE</c> or <c>PENDING_SETUP</c>.</summary>
+    public string? Status { get; }
+    /// <summary>Each previous account and its id on the new connection; empty when no account was carried over.</summary>
+    public IReadOnlyList<BankConnectionAccountLink> AccountLinks { get; }
+    /// <summary>When the provider was changed.</summary>
+    public string? ChangedAt { get; }
+    /// <summary>The whole <c>data</c> object.</summary>
+    public JsonElement Data { get; }
+
+    private BankConnectionProviderChangedData(LunixiWebhook verified, JsonElement data)
+    {
+        EventId = verified.Id; Environment = WebhookData.Text(verified.Envelope, "environment"); Data = data;
+        PreviousConnectionId = WebhookData.Required(data, "previousConnectionId"); ConnectionId = WebhookData.Required(data, "connectionId");
+        BankEftCode = WebhookData.Text(data, "bankEftCode"); BankName = WebhookData.Text(data, "bankName");
+        PreviousProviderCode = WebhookData.Text(data, "previousProviderCode"); ProviderCode = WebhookData.Text(data, "providerCode");
+        ProviderDisplayName = WebhookData.Text(data, "providerDisplayName"); Status = WebhookData.Text(data, "status");
+        ChangedAt = WebhookData.Text(data, "changedAt");
+        AccountLinks = data.TryGetProperty("accountLinks", out var links) && links.ValueKind == JsonValueKind.Array
+            ? links.EnumerateArray().Where(link => link.ValueKind == JsonValueKind.Object).Select(link => new BankConnectionAccountLink(
+                WebhookData.Text(link, "fromAccountId"), WebhookData.Text(link, "toAccountId"), WebhookData.Text(link, "matchedBy"))).ToArray()
+            : [];
+    }
+
+    /// <summary>
+    /// Reads a webhook already verified by <see cref="WebhookVerifier"/>. Throws <see cref="LunixiWebhookException"/> for
+    /// another event type, a missing payload or a missing connection id.
+    /// </summary>
+    public static BankConnectionProviderChangedData FromWebhook(LunixiWebhook verified)
+    {
+        ArgumentNullException.ThrowIfNull(verified);
+        if (verified.Type != BankConnectionEvents.ProviderChanged) throw new LunixiWebhookException("Not a bank_connection.provider_changed webhook event.");
+        return new BankConnectionProviderChangedData(verified, WebhookData.Payload(verified));
+    }
+
+    /// <summary>Returns only the event id.</summary>
+    public override string ToString() => $"BankConnectionProviderChangedData {{ EventId = {EventId}, Data = [REDACTED] }}";
+}

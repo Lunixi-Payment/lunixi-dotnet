@@ -97,9 +97,11 @@ public static class BankAvailabilities
 }
 
 /// <summary>
-/// What a bank or a connection offers (<c>capabilities</c>). <c>OUTGOING_TRANSFER</c> and <c>FX_EXCHANGE</c> open
-/// <see cref="BankConnectClient.Transfers"/> and <see cref="BankConnectClient.Fx"/>; <c>POS_ACQUIRING</c> opens
-/// <see cref="BankConnectClient.PosAccounts"/>.
+/// What a bank, a bank's provider or a connection offers (<c>capabilities</c>). <c>OUTGOING_TRANSFER</c> and
+/// <c>FX_EXCHANGE</c> open <see cref="BankConnectClient.Transfers"/> and <see cref="BankConnectClient.Fx"/>;
+/// <c>POS_ACQUIRING</c> opens <see cref="BankConnectClient.PosAccounts"/>. A connection's <c>capabilities</c> lists only the
+/// features that are on (<see cref="BankCapabilityStatuses.Enabled"/>); its <c>capabilityStatus</c> says why the others are not.
+/// Features are turned on and off in the Lunixi dashboard.
 /// </summary>
 public static class BankCapabilities
 {
@@ -113,10 +115,146 @@ public static class BankCapabilities
     public const string OutgoingTransfer = "OUTGOING_TRANSFER";
     /// <summary><c>FX_EXCHANGE</c></summary>
     public const string FxExchange = "FX_EXCHANGE";
-    /// <summary><c>POS_ACQUIRING</c>: the bank's merchant (POS) records are read (<see cref="BankConnectClient.PosAccounts"/>). Cannot be turned off.</summary>
+    /// <summary><c>POS_ACQUIRING</c>: the bank's merchant (POS) records are read (<see cref="BankConnectClient.PosAccounts"/>). It can be turned off like any other feature.</summary>
     public const string PosAcquiring = "POS_ACQUIRING";
     /// <summary>Every capability.</summary>
     public static IReadOnlyList<string> All { get; } = [AccountList, Balance, Transactions, OutgoingTransfer, FxExchange, PosAcquiring];
+}
+
+/// <summary>
+/// What kind of provider connects a bank (<c>kind</c> of a bank's <c>providers[]</c>): the bank's own channel
+/// (<c>BANK_DIRECT</c>), an aggregator (<c>AGGREGATOR</c>) or the test bank (<c>SIMULATOR</c>). A later release may add kinds;
+/// keep an unknown one.
+/// </summary>
+public static class BankProviderKinds
+{
+    /// <summary><c>BANK_DIRECT</c></summary>
+    public const string BankDirect = "BANK_DIRECT";
+    /// <summary><c>AGGREGATOR</c></summary>
+    public const string Aggregator = "AGGREGATOR";
+    /// <summary><c>SIMULATOR</c></summary>
+    public const string Simulator = "SIMULATOR";
+    /// <summary>Every provider kind.</summary>
+    public static IReadOnlyList<string> All { get; } = [BankDirect, Aggregator, Simulator];
+}
+
+/// <summary>
+/// How a connection through a provider is set up (<c>onboardingMode</c> of a bank's <c>providers[]</c>): <c>MANUAL</c> (set
+/// up through the bank or a branch) or <c>API</c> (you enter the provider's credentials in the dashboard).
+/// </summary>
+public static class BankOnboardingModes
+{
+    /// <summary><c>MANUAL</c></summary>
+    public const string Manual = "MANUAL";
+    /// <summary><c>API</c></summary>
+    public const string Api = "API";
+    /// <summary>Both values.</summary>
+    public static IReadOnlyList<string> All { get; } = [Manual, Api];
+}
+
+/// <summary>
+/// State of one feature of a connection (<c>status</c> of a connection's <c>capabilityStatus[]</c>, one row per feature with
+/// <c>capability</c>, <c>status</c>, optional <c>reason</c> and <c>since</c>). Only <c>ENABLED</c> features are listed in the
+/// connection's <c>capabilities</c>. A later release may add states; treat an unknown one as not enabled.
+/// </summary>
+public static class BankCapabilityStatuses
+{
+    /// <summary><c>ENABLED</c>: the feature is on.</summary>
+    public const string Enabled = "ENABLED";
+    /// <summary><c>DISABLED</c>: you turned the feature off in the dashboard.</summary>
+    public const string Disabled = "DISABLED";
+    /// <summary><c>SETUP_REQUIRED</c>: the connection's credentials or signing certificate do not cover the feature yet.</summary>
+    public const string SetupRequired = "SETUP_REQUIRED";
+    /// <summary><c>BANK_DENIED</c>: the bank refused access to the feature; the other features keep working.</summary>
+    public const string BankDenied = "BANK_DENIED";
+    /// <summary><c>UNAVAILABLE</c>: the connection's provider does not offer the feature.</summary>
+    public const string Unavailable = "UNAVAILABLE";
+    /// <summary>Every feature state.</summary>
+    public static IReadOnlyList<string> All { get; } = [Enabled, Disabled, SetupRequired, BankDenied, Unavailable];
+}
+
+/// <summary>Why a feature of a connection is not enabled (<c>reason</c> of <c>capabilityStatus[]</c>). A later release may add codes; keep an unknown one.</summary>
+public static class BankCapabilityStatusReasons
+{
+    /// <summary><c>merchant_disabled</c>: you turned the feature off.</summary>
+    public const string MerchantDisabled = "merchant_disabled";
+    /// <summary><c>credential_fields</c>: the credentials lack the fields the feature needs.</summary>
+    public const string CredentialFields = "credential_fields";
+    /// <summary><c>signing_certificate</c>: the feature's signing certificate is not active.</summary>
+    public const string SigningCertificate = "signing_certificate";
+    /// <summary><c>provider_denied</c>: the bank did not grant access to the feature.</summary>
+    public const string ProviderDenied = "provider_denied";
+    /// <summary><c>not_supported_by_provider</c>: the provider does not offer the feature.</summary>
+    public const string NotSupportedByProvider = "not_supported_by_provider";
+    /// <summary>Every reason code.</summary>
+    public static IReadOnlyList<string> All { get; } = [MerchantDisabled, CredentialFields, SigningCertificate, ProviderDenied, NotSupportedByProvider];
+}
+
+/// <summary>
+/// Codes of a connection's <c>statusReasonCode</c> that the SDK names. The field carries other short codes too; keep an
+/// unknown one.
+/// </summary>
+public static class BankConnectionStatusReasons
+{
+    /// <summary>
+    /// <c>provider_migrated</c>: the connection was moved to another provider and is <c>DISCONNECTED</c>; the new connection is
+    /// announced by <see cref="BankConnectionEvents.ProviderChanged"/>.
+    /// </summary>
+    public const string ProviderMigrated = "provider_migrated";
+    /// <summary>The codes named here.</summary>
+    public static IReadOnlyList<string> All { get; } = [ProviderMigrated];
+}
+
+/// <summary>How an account of the previous connection was matched to the new one (<c>matchedBy</c> of <see cref="BankConnectionAccountLink"/>).</summary>
+public static class BankAccountLinkMatchedBy
+{
+    /// <summary><c>IBAN</c></summary>
+    public const string Iban = "IBAN";
+    /// <summary><c>ACCOUNT_NUMBER</c></summary>
+    public const string AccountNumber = "ACCOUNT_NUMBER";
+    /// <summary>Both values.</summary>
+    public static IReadOnlyList<string> All { get; } = [Iban, AccountNumber];
+}
+
+/// <summary>
+/// Bank connection webhook event types (product <c>BANK_CONNECT</c>), delivered in the same signed envelope as every Lunixi
+/// webhook (verify with <see cref="WebhookVerifier"/>, read with <see cref="BankConnectionProviderChangedData.FromWebhook"/>).
+/// </summary>
+public static class BankConnectionEvents
+{
+    /// <summary>
+    /// <c>bank_connection.provider_changed</c>: a connection was moved to another provider of the same bank. The previous
+    /// connection becomes <c>DISCONNECTED</c> (<see cref="BankConnectionStatusReasons.ProviderMigrated"/>), a new connection
+    /// takes its place, and <c>accountLinks</c> maps each previous account id to the new one. Once per move; the event id is the
+    /// same on every redelivery.
+    /// </summary>
+    public const string ProviderChanged = "bank_connection.provider_changed";
+    /// <summary>Subscription pattern covering every bank connection event.</summary>
+    public const string AllEvents = "bank_connection.*";
+    /// <summary>Every bank connection event type.</summary>
+    public static IReadOnlyList<string> All { get; } = [ProviderChanged];
+}
+
+/// <summary>Bank-connect error codes (<see cref="LunixiApiException.Code"/>) the SDK names.</summary>
+public static class BankConnectErrorCodes
+{
+    /// <summary>
+    /// 409 <c>bank_connect.capability.disabled</c>: the feature is turned off on this connection (<c>details.capability</c>);
+    /// transfer and exchange calls answer it when <c>OUTGOING_TRANSFER</c> or <c>FX_EXCHANGE</c> is off. Turn it on in the dashboard.
+    /// </summary>
+    public const string CapabilityDisabled = "bank_connect.capability.disabled";
+    /// <summary>
+    /// 409 <c>bank_connect.capability.in_use_by_collection</c>: <c>TRANSACTIONS</c> cannot be turned off while bank transfer
+    /// collection is on for the connection's accounts (<c>details.accountIds</c>); turn the collection off first.
+    /// </summary>
+    public const string CapabilityInUseByCollection = "bank_connect.capability.in_use_by_collection";
+    /// <summary>
+    /// 409 <c>bank_connect.connection.provider_not_available</c>: the connection's provider is no longer available for this
+    /// bank; change the provider in the dashboard.
+    /// </summary>
+    public const string ProviderNotAvailable = "bank_connect.connection.provider_not_available";
+    /// <summary>Every code named here.</summary>
+    public static IReadOnlyList<string> All { get; } = [CapabilityDisabled, CapabilityInUseByCollection, ProviderNotAvailable];
 }
 
 /// <summary><c>syncStatus</c> of <see cref="BankConnectClient.RequestSyncAsync"/>: <c>QUEUED</c> runs now or already waits, <c>SCHEDULED</c> runs at <c>scheduledAt</c>.</summary>

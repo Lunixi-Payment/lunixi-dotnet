@@ -104,6 +104,12 @@ public class CatalogParityTests
                 ["BankPosRecordStatus.ALL"] = BankPosRecordStatuses.All,
                 ["BankPosEvents.ALL"] = BankPosEvents.All,
                 ["BANK_POS_EVENT_TYPES"] = BankPosEvents.All,
+                ["BankProviderKind.ALL"] = BankProviderKinds.All,
+                ["BankOnboardingMode.ALL"] = BankOnboardingModes.All,
+                ["BankCapabilityStatus.ALL"] = BankCapabilityStatuses.All,
+                ["BankCapabilityStatusReason.ALL"] = BankCapabilityStatusReasons.All,
+                ["BankConnectionEvents.ALL"] = BankConnectionEvents.All,
+                ["BANK_CONNECTION_EVENT_TYPES"] = BankConnectionEvents.All,
             },
             ["sanction"] = new()
             {
@@ -261,6 +267,10 @@ public class CatalogParityTests
                 ["BankPosTransactionSource"] = BankPosTransactionSources.All,
                 ["BankPosRecordStatus"] = BankPosRecordStatuses.All,
                 ["BankPosDayStatus"] = BankPosDayStatuses.All,
+                ["BankProviderKind"] = BankProviderKinds.All,
+                ["BankOnboardingMode"] = BankOnboardingModes.All,
+                ["BankCapabilityStatus"] = BankCapabilityStatuses.All,
+                ["BankCapabilityStatusReason"] = BankCapabilityStatusReasons.All,
             },
             ["fraud"] = new() { ["FraudEvents"] = FraudEvents.All },
             ["marketplace"] = new()
@@ -301,6 +311,7 @@ public class CatalogParityTests
                 ["BankConnectEvents"] = ("ALL_EVENTS", BankConnectEvents.AllEvents),
                 ["BankTransferEvents"] = ("ALL_EVENTS", BankTransferEvents.AllEvents),
                 ["BankPosEvents"] = ("ALL_EVENTS", BankPosEvents.AllEvents),
+                ["BankConnectionEvents"] = ("ALL_EVENTS", BankConnectionEvents.AllEvents),
                 ["BANK_POS_CARD_BRAND_PATTERN"] = ("$pattern", BankPosFilters.CardBrandPattern),
             },
             ["insurance"] = new()
