@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.5.1 — 2026-12-08
+
+- Same features as 2.5.0, which was tagged but not published to NuGet: the CI format check (`dotnet format --verify-no-changes`) stopped it. The identity agent tests are re-indented; the package itself is unchanged.
+
 ## 2.5.0 — 2026-12-08
 
 - Fraud: named lists (`/api/v1/fraud/named-lists`), referenced in rule values as `@list:<slug>`; changes reach decisions within seconds without republishing the flow. `Fraud.NamedLists.ListAsync(includeArchived)`, `CreateAsync(list, actorId)`, `UpdateAsync(listId, changes, actorId)`, `ArchiveAsync(listId, actorId)`, `ListItemsAsync(listId, limit, offset, search)`, `AddItemsAsync(listId, items, actorId, dryRun)`, `RemoveItemsAsync(listId, values, itemIds, actorId)`. Needs the `fraud:manage_lists` permission. Writes send `actorId` as `X-Actor-Id` (the person making the change, written to the audit log; 1-64 characters of letters, digits and `. _ @ + -`, checked before sending). `AddItemsAsync` takes up to 5,000 values per call and returns a `verdict` per row (`new`, `already_listed`, `duplicate_in_request`, `invalid` with a `reason`); a dry run writes nothing. Unknown fields, a bad slug or value kind, a list id that is not a UUID and over-long texts are rejected before sending. New values `FraudNamedListValues` (`ValueKinds`, `PersonalDataKinds`, `ItemVerdicts`, `ItemReasons`, `Scopes`, `Statuses`, `CreateFields`, `UpdateFields`, `ItemFields`, `RemoveFields`, and the limits).

@@ -140,12 +140,14 @@ public class IdentityAgentTests
             Assert.Contains("context.productContext must be one of", await Refused(new IdentityAgentVerifyRequest { Surface = "mcp", IdempotencyKey = "agk_test-0002", Context = new IdentityAgentVerifyContext { ProductContext = "checkout" } }));
             Assert.Contains("must start with", await Refused(new IdentityAgentVerifyRequest
             {
-                Surface = "mcp", IdempotencyKey = "agk_test-0002",
+                Surface = "mcp",
+                IdempotencyKey = "agk_test-0002",
                 AgentProof = new IdentityAgentProof { HttpSignature = new IdentityAgentHttpSignature { Method = "POST", Authority = "shop.example.com", Path = "mcp" } },
             }));
             Assert.Contains("agentProof.httpSignature.method is required", await Refused(new IdentityAgentVerifyRequest
             {
-                Surface = "mcp", IdempotencyKey = "agk_test-0002",
+                Surface = "mcp",
+                IdempotencyKey = "agk_test-0002",
                 AgentProof = new IdentityAgentProof { HttpSignature = new IdentityAgentHttpSignature { Authority = "shop.example.com", Path = "/mcp" } },
             }));
             await Assert.ThrowsAsync<LunixiConfigurationException>(() => agents.VerifyAsync(null!));
@@ -162,12 +164,16 @@ public class IdentityAgentTests
             const string secret = "sig1=:c2VjcmV0LXNpZ25hdHVyZQ==:";
             var oversized = await Assert.ThrowsAsync<LunixiConfigurationException>(() => client.Identity.Agents.VerifyAsync(new IdentityAgentVerifyRequest
             {
-                Surface = "mcp", IdempotencyKey = "agk_test-0003",
+                Surface = "mcp",
+                IdempotencyKey = "agk_test-0003",
                 AgentProof = new IdentityAgentProof
                 {
                     HttpSignature = new IdentityAgentHttpSignature
                     {
-                        Signature = string.Concat(Enumerable.Repeat(secret, 400)), Method = "POST", Authority = "shop.example.com", Path = "/mcp",
+                        Signature = string.Concat(Enumerable.Repeat(secret, 400)),
+                        Method = "POST",
+                        Authority = "shop.example.com",
+                        Path = "/mcp",
                     },
                 },
             }));
@@ -175,7 +181,9 @@ public class IdentityAgentTests
             Assert.DoesNotContain(secret, oversized.Message);
             var spaced = await Assert.ThrowsAsync<LunixiConfigurationException>(() => client.Identity.Agents.VerifyAsync(new IdentityAgentVerifyRequest
             {
-                Surface = "mcp", IdempotencyKey = "agk_test-0004", SubjectRef = " customer-with-space ",
+                Surface = "mcp",
+                IdempotencyKey = "agk_test-0004",
+                SubjectRef = " customer-with-space ",
             }));
             Assert.Contains("subjectRef", spaced.Message);
             Assert.DoesNotContain("customer-with-space", spaced.Message);
@@ -249,44 +257,66 @@ public class IdentityAgentTests
 
             Assert.Contains("cannot exceed", await Refused(new IdentityAgentMandateCreateRequest
             {
-                Subject = valid.Subject, Agent = valid.Agent, ValidUntil = valid.ValidUntil,
+                Subject = valid.Subject,
+                Agent = valid.Agent,
+                ValidUntil = valid.ValidUntil,
                 Limits = new IdentityAgentMandateLimits { PerTransactionMax = "300000", TotalMax = limits.TotalMax, Currency = "TRY" },
             }));
             Assert.Contains("limits.totalMax must be a canonical string", await Refused(new IdentityAgentMandateCreateRequest
             {
-                Subject = valid.Subject, Agent = valid.Agent, ValidUntil = valid.ValidUntil,
+                Subject = valid.Subject,
+                Agent = valid.Agent,
+                ValidUntil = valid.ValidUntil,
                 Limits = new IdentityAgentMandateLimits { PerTransactionMax = "50000", TotalMax = "2000.00", Currency = "TRY" },
             }));
             Assert.Contains("limits.maxCount", await Refused(new IdentityAgentMandateCreateRequest
             {
-                Subject = valid.Subject, Agent = valid.Agent, ValidUntil = valid.ValidUntil,
+                Subject = valid.Subject,
+                Agent = valid.Agent,
+                ValidUntil = valid.ValidUntil,
                 Limits = new IdentityAgentMandateLimits { PerTransactionMax = "50000", TotalMax = "200000", Currency = "TRY", MaxCount = 0 },
             }));
             Assert.Contains("subject.type must be account", await Refused(new IdentityAgentMandateCreateRequest
             {
-                Subject = new IdentityAgentMandateSubject { Type = "email", Id = "x" }, Agent = valid.Agent, Limits = valid.Limits, ValidUntil = valid.ValidUntil,
+                Subject = new IdentityAgentMandateSubject { Type = "email", Id = "x" },
+                Agent = valid.Agent,
+                Limits = valid.Limits,
+                ValidUntil = valid.ValidUntil,
             }));
             Assert.Contains("scope.productContexts[0]", await Refused(new IdentityAgentMandateCreateRequest
             {
-                Subject = valid.Subject, Agent = valid.Agent, Limits = valid.Limits, ValidUntil = valid.ValidUntil,
+                Subject = valid.Subject,
+                Agent = valid.Agent,
+                Limits = valid.Limits,
+                ValidUntil = valid.ValidUntil,
                 Scope = new IdentityAgentMandateScope { ProductContexts = ["checkout"] },
             }));
             Assert.Contains("scope.recipientRefs[1]", await Refused(new IdentityAgentMandateCreateRequest
             {
-                Subject = valid.Subject, Agent = valid.Agent, Limits = valid.Limits, ValidUntil = valid.ValidUntil,
+                Subject = valid.Subject,
+                Agent = valid.Agent,
+                Limits = valid.Limits,
+                ValidUntil = valid.ValidUntil,
                 Scope = new IdentityAgentMandateScope { RecipientRefs = ["order-1", ""] },
             }));
             Assert.Contains("agent.issuerId", await Refused(new IdentityAgentMandateCreateRequest
             {
-                Subject = valid.Subject, Agent = new IdentityAgentMandateAgent { IssuerId = "bad issuer" }, Limits = valid.Limits, ValidUntil = valid.ValidUntil,
+                Subject = valid.Subject,
+                Agent = new IdentityAgentMandateAgent { IssuerId = "bad issuer" },
+                Limits = valid.Limits,
+                ValidUntil = valid.ValidUntil,
             }));
             Assert.Contains("validUntil is required", await Refused(new IdentityAgentMandateCreateRequest
             {
-                Subject = valid.Subject, Agent = valid.Agent, Limits = valid.Limits,
+                Subject = valid.Subject,
+                Agent = valid.Agent,
+                Limits = valid.Limits,
             }));
             Assert.Contains("limits must be an object", await Refused(new IdentityAgentMandateCreateRequest
             {
-                Subject = valid.Subject, Agent = valid.Agent, ValidUntil = valid.ValidUntil,
+                Subject = valid.Subject,
+                Agent = valid.Agent,
+                ValidUntil = valid.ValidUntil,
             }));
             Assert.Empty(requests);
         }
