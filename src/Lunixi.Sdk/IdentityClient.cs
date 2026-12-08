@@ -4,13 +4,17 @@ using System.Text.Json.Nodes;
 namespace Lunixi;
 
 /// <summary>
-/// The single description of every identity route the SDK calls (<c>/api/v1/identity/live-sessions*</c>). The surface is
-/// bearer-only; the browser fingerprint SDK uses the publishable key (<c>/identity/sdk/init</c>), which is not here. The table
-/// is the Node SDK's <c>IDENTITY_ROUTES</c>, row for row, and the shared catalog's group of the same name.
+/// The single description of every identity route the SDK calls (<c>/api/v1/identity/live-sessions*</c>,
+/// <c>/api/v1/identity/agents/verify</c>, <c>/api/v1/identity/agent-mandates*</c>). The surface is bearer-only; the browser
+/// fingerprint SDK uses the publishable key (<c>/identity/sdk/init</c>), which is not here. The agent routes accept an API key
+/// only (a dashboard session gets 403). The table is the Node SDK's <c>IDENTITY_ROUTES</c>, row for row, and the shared
+/// catalog's group of the same name.
 /// </summary>
 public static class IdentityRoutes
 {
     private const string Live = "/api/v1/identity/live-sessions";
+    private const string Agents = "/api/v1/identity/agents";
+    private const string Mandates = "/api/v1/identity/agent-mandates";
 
     /// <summary>Body of <c>analyze</c> / <c>analyzeSync</c>; the nested objects are forwarded as given.</summary>
     public static IReadOnlyList<string> AnalyzeFields { get; } =
@@ -18,6 +22,18 @@ public static class IdentityRoutes
         "subjectType", "subjectId", "productContext", "integrationMode", "customer", "device",
         "session", "source", "account", "metadata", "paymentId",
     ];
+
+    /// <summary>
+    /// Body of <c>agents.verify</c>. The idempotency key travels in the body (<c>idempotencyKey</c>), not as an
+    /// <c>Idempotency-Key</c> header.
+    /// </summary>
+    public static IReadOnlyList<string> AgentVerifyFields { get; } =
+    [
+        "agentProof", "surface", "idempotencyKey", "mandateId", "amount", "currency", "subjectRef", "context", "consume",
+    ];
+
+    /// <summary>Body of <c>agentMandates.create</c>.</summary>
+    public static IReadOnlyList<string> AgentMandateCreateFields { get; } = ["subject", "agent", "limits", "scope", "validFrom", "validUntil"];
 
     /// <summary>Every route by name, in the Node table's order.</summary>
     public static IReadOnlyDictionary<string, LunixiRoute> All { get; } = Build();
@@ -35,6 +51,15 @@ public static class IdentityRoutes
             ["timeline"] = LunixiRoute.Get(Live + "/:traceId/timeline"),
             ["topSources"] = LunixiRoute.Get(Live + "/top-sources").WithQuery("days", "limit"),
             ["listSessions"] = LunixiRoute.Get(Live).WithQuery("fingerprintId", "deviceId", "paymentId", "limit"),
+            ["verifyAgent"] = LunixiRoute.Post(Agents + "/verify")
+                .WithRequired("agentProof", "surface", "idempotencyKey")
+                .WithOptional("mandateId", "amount", "currency", "subjectRef", "context", "consume"),
+            ["createAgentMandate"] = LunixiRoute.Post(Mandates)
+                .WithRequired("subject", "agent", "limits", "validUntil")
+                .WithOptional("scope", "validFrom"),
+            ["getAgentMandate"] = LunixiRoute.Get(Mandates + "/:mandateId"),
+            ["listAgentMandates"] = LunixiRoute.Get(Mandates).WithQuery("limit", "cursor", "status"),
+            ["revokeAgentMandate"] = LunixiRoute.Post(Mandates + "/:mandateId/revoke").WithOptional("reason"),
         };
         return routes.Freeze();
     }
@@ -82,12 +107,28 @@ public static class IdentitySignals
 /// allow / review / block verdict (that is the fraud decision). Calls are checked against <see cref="IdentityRoutes"/>; they
 /// return the envelope's <c>data</c>, and <see cref="ListSessionsAsync"/> returns <see cref="LunixiPage"/>.
 /// </para>
+/// <para>
+/// <see cref="Agents"/> verifies an agent that called your API or MCP tool without a browser; <see cref="AgentMandates"/>
+/// records what a user allowed an agent to do.
+/// </para>
 /// </summary>
 public sealed class IdentityClient
 {
     private static readonly string[] NestedObjects = ["customer", "device", "session", "source", "account", "metadata"];
     private readonly RouteTableInvoker invoker;
-    internal IdentityClient(LunixiClient client) => invoker = new RouteTableInvoker(client, IdentityRoutes.All);
+
+    internal IdentityClient(LunixiClient client)
+    {
+        invoker = new RouteTableInvoker(client, IdentityRoutes.All);
+        Agents = new IdentityAgentsClient(invoker);
+        AgentMandates = new IdentityAgentMandatesClient(invoker);
+    }
+
+    /// <summary>Agent verification without a browser (<c>POST /api/v1/identity/agents/verify</c>).</summary>
+    public IdentityAgentsClient Agents { get; }
+
+    /// <summary>Agent mandates (<c>/api/v1/identity/agent-mandates</c>).</summary>
+    public IdentityAgentMandatesClient AgentMandates { get; }
 
     /// <summary>
     /// Synchronous analysis: <c>{ subjectType?, subjectId?, productContext?, integrationMode?, customer?, device?, session?,

@@ -368,6 +368,46 @@ if (IdentitySignals.IsDeviceShared(links)) { /* one device, several accounts: re
 
 `lunixi.Kyc` creates KYC, KYB and evidence sessions (`person` / `company` are sent as `customer` with its `customerType`, `metadata` as `evidenceContextJson`), sets the jurisdiction and primary document, uploads documents from the server, submits, sends to manual review and reads the timeline, your KYC policy, webhook deliveries and erasure requests. `ListSessionsAsync` takes only `limit` and `cursor`. The browser capture runs with the publishable key; the `kyc.*` webhook (`KycEvents`) is the authority for the result, and `KycAssuranceLevels.Meets` compares an achieved assurance level with the one you require. `lunixi.Identity` analyses browser fingerprint traces (`AnalyzeSyncAsync`, `AnalyzeAsync`) and reads account links, sessions, related sessions, timelines and top sources; it returns signals, not an allow / block verdict. Both surfaces are bearer-only, checked against `KycRoutes` / `IdentityRoutes`, and never put a document image or field value in an error message.
 
+### Agents calling your API or MCP tools
+
+When an AI agent calls your API or a tool of your own MCP server, there is no browser and no fingerprint. `lunixi.Identity.Agents.VerifyAsync` checks the agent's HTTP message signature that reached your server and, optionally, an agent mandate: what the customer allowed the agent to do. The answer is evidence; Lunixi does not allow or deny anything, your rule decides.
+
+```csharp
+// Once: the customer allows an agent to pay up to TRY 500 per payment, TRY 2,000 in total.
+var mandate = await lunixi.Identity.AgentMandates.CreateAsync(new IdentityAgentMandateCreateRequest
+{
+    Subject = new IdentityAgentMandateSubject { Id = "customer-42" },   // your customer id, stored as a keyed hash
+    Agent = new IdentityAgentMandateAgent { IssuerId = "agent.example", ActorId = "assistant-01" },
+    Limits = new IdentityAgentMandateLimits { PerTransactionMax = "50000", TotalMax = "200000", Currency = "TRY" },
+    ValidUntil = DateTimeOffset.UtcNow.AddDays(30),
+});
+
+// Per call: forward the signature headers exactly as received.
+var evidence = await lunixi.Identity.Agents.VerifyAsync(new IdentityAgentVerifyRequest
+{
+    AgentProof = new IdentityAgentProof
+    {
+        HttpSignature = new IdentityAgentHttpSignature
+        {
+            Signature = signature, SignatureInput = signatureInput, SignatureAgent = signatureAgent,
+            Method = "POST", Authority = "shop.example.com", Path = "/mcp",
+        },
+    },
+    Surface = "mcp",
+    IdempotencyKey = "order-42-attempt-1",
+    MandateId = mandate.GetProperty("id").GetString(), Amount = "12500", Currency = "TRY", SubjectRef = "customer-42",
+    Consume = true,
+});
+// evidence.agent.classification: verified_agent, verification_failed, none, …
+```
+
+- Only an HTTP message signature is accepted as proof. An agent that cannot be verified is an answer (`verification_failed` or `none`), not an exception.
+- `Authority` must be one of the allowed origins of your active publishable key for identity; otherwise the signature is reported as failed.
+- `Consume = true` debits the mandate only for a verified agent, with `SubjectRef`, and a signature with a nonce; otherwise `mandateConsumption.skippedReason` says why not. The same `IdempotencyKey` (a body field, not a header) returns the first answer (`replayed: true`) and never debits twice; the same key with another request is 409 `identity.agent_verify.idempotency_conflict`.
+- The signed evidence (`proof.token`) and the signed mandate (`documentJws`) come back only when signed with an asymmetric key (`proof.verifiable`, `documentVerifiable` true).
+- Mandates: `GetAsync(id)`, `ListAsync(new IdentityAgentMandateListFilters { Status = "active", Limit = 50, Cursor = page.NextCursor })`, `RevokeAsync(id, reason)`. A mandate that is not yours throws `LunixiApiException` with `StatusCode` 404 and `Code` `identity.agent_mandate.not_found` (`IdentityAgentErrorCodes`).
+- Error messages name the field, never its value: signature headers and customer references stay out of them.
+
 ## Marketplace sub-dealers
 
 ```csharp

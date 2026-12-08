@@ -169,7 +169,19 @@ public class CatalogParityTests
                 ["SessionStatus.TERMINAL_STATES"] = KycSessionStatuses.TerminalStates,
                 ["SessionType.ALL"] = KycSessionTypes.All,
             },
-            ["identity"] = new() { ["IDENTITY_ANALYZE_FIELDS"] = IdentityRoutes.AnalyzeFields },
+            ["identity"] = new()
+            {
+                ["IDENTITY_ANALYZE_FIELDS"] = IdentityRoutes.AnalyzeFields,
+                ["IDENTITY_AGENT_VERIFY_FIELDS"] = IdentityRoutes.AgentVerifyFields,
+                ["IDENTITY_AGENT_MANDATE_CREATE_FIELDS"] = IdentityRoutes.AgentMandateCreateFields,
+                ["IDENTITY_AGENT_SURFACES"] = IdentityAgentValues.Surfaces,
+                ["IDENTITY_AGENT_PRODUCT_CONTEXTS"] = IdentityAgentValues.ProductContexts,
+                ["IDENTITY_AGENT_CLASSIFICATIONS"] = IdentityAgentValues.Classifications,
+                ["IDENTITY_AGENT_MANDATE_EVIDENCE_STATUSES"] = IdentityAgentValues.MandateEvidenceStatuses,
+                ["IDENTITY_AGENT_MANDATE_STATUSES"] = IdentityAgentValues.MandateStatuses,
+                ["IDENTITY_AGENT_MANDATE_REASON_CODES"] = IdentityAgentValues.MandateReasonCodes,
+                ["IDENTITY_AGENT_CONSUMPTION_SKIP_REASONS"] = IdentityAgentValues.ConsumptionSkipReasons,
+            },
             ["fraud"] = new()
             {
                 ["FRAUD_EVENT_TYPES"] = FraudEvents.All,
@@ -181,6 +193,16 @@ public class CatalogParityTests
                 ["UK_CLAIM_SCAM_TYPES"] = FraudUkClaimValues.ScamTypes,
                 ["UK_CLAIM_SCHEMES"] = FraudUkClaimValues.Schemes,
                 ["UK_CLAIM_DEADLINE_KINDS"] = FraudUkClaimValues.DeadlineKinds,
+                ["NAMED_LIST_VALUE_KINDS"] = FraudNamedListValues.ValueKinds,
+                ["NAMED_LIST_PERSONAL_DATA_KINDS"] = FraudNamedListValues.PersonalDataKinds,
+                ["NAMED_LIST_ITEM_VERDICTS"] = FraudNamedListValues.ItemVerdicts,
+                ["NAMED_LIST_ITEM_REASONS"] = FraudNamedListValues.ItemReasons,
+                ["NAMED_LIST_SCOPES"] = FraudNamedListValues.Scopes,
+                ["NAMED_LIST_STATUSES"] = FraudNamedListValues.Statuses,
+                ["NAMED_LIST_CREATE_FIELDS"] = FraudNamedListValues.CreateFields,
+                ["NAMED_LIST_UPDATE_FIELDS"] = FraudNamedListValues.UpdateFields,
+                ["NAMED_LIST_ITEM_FIELDS"] = FraudNamedListValues.ItemFields,
+                ["NAMED_LIST_REMOVE_FIELDS"] = FraudNamedListValues.RemoveFields,
             },
             ["payments"] = new()
             {
@@ -273,6 +295,7 @@ public class CatalogParityTests
                 ["BankCapabilityStatusReason"] = BankCapabilityStatusReasons.All,
             },
             ["fraud"] = new() { ["FraudEvents"] = FraudEvents.All },
+            ["identity"] = new() { ["IdentityAgentErrorCode"] = IdentityAgentErrorCodes.All },
             ["marketplace"] = new()
             {
                 ["MarketplaceDealerStatus"] = MarketplaceDealerStatuses.All,
