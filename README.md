@@ -408,6 +408,164 @@ var evidence = await lunixi.Identity.Agents.VerifyAsync(new IdentityAgentVerifyR
 - Mandates: `GetAsync(id)`, `ListAsync(new IdentityAgentMandateListFilters { Status = "active", Limit = 50, Cursor = page.NextCursor })`, `RevokeAsync(id, reason)`. A mandate that is not yours throws `LunixiApiException` with `StatusCode` 404 and `Code` `identity.agent_mandate.not_found` (`IdentityAgentErrorCodes`).
 - Error messages name the field, never its value: signature headers and customer references stay out of them.
 
+#### Action scope and two-step reservation
+
+A mandate can list what the agent may do (`Actions`, codes from `IdentityAgentValues.Actions` such as `transfer.fast` or `account.transactions_read`, or your own `custom:<name>`), which tools it may call (`Tools`), on which host (`Audience`), how much per time window (`Velocity`) and above which amount the user must confirm (`ConfirmationAbove`). Mandates without these fields behave as before.
+
+```csharp
+var mandate = await lunixi.Identity.AgentMandates.CreateAsync(new IdentityAgentMandateCreateRequest
+{
+    Subject = new IdentityAgentMandateSubject { Id = "customer-42" },
+    Agent = new IdentityAgentMandateAgent { IssuerId = "agent.example" },
+    Limits = new IdentityAgentMandateLimits { PerTransactionMax = "50000", TotalMax = "200000", Currency = "TRY" },
+    Actions =
+    [
+        new IdentityAgentMandateAction
+        {
+            Code = "transfer.fast",
+            Limits = new IdentityAgentActionLimits
+            {
+                PerTransactionMax = "25000",
+                AllowList = new IdentityAgentActionAllowList { RecipientRefs = ["payee-001"] },
+            },
+        },
+        new IdentityAgentMandateAction
+        {
+            Code = "account.transactions_read",
+            Limits = new IdentityAgentActionLimits { DataScope = new IdentityAgentActionDataScope { AccountRefs = ["account-001"], LookbackDays = 90 } },
+        },
+    ],
+    Tools = ["create_transfer", "read_transactions"],
+    Velocity = [new IdentityAgentMandateVelocity { WindowSeconds = 86_400, MaxCount = 5 }],
+    ConfirmationAbove = "20000",
+    ValidUntil = DateTimeOffset.UtcNow.AddDays(30),
+});
+```
+
+To debit only when your tool really ran, hold the amount first, then confirm or give it back:
+
+```csharp
+var toolArguments = new Dictionary<string, object?> { ["amount"] = "12500", ["currency"] = "TRY", ["recipient"] = "payee-001" };
+var digest = IdentityAgentsClient.ArgumentsDigest(toolArguments);   // "sha256:…"
+
+var evidence = await lunixi.Identity.Agents.VerifyAsync(new IdentityAgentVerifyRequest
+{
+    AgentProof = new IdentityAgentProof { HttpSignature = signature },
+    Surface = "mcp",
+    IdempotencyKey = "order-42-attempt-1",
+    MandateId = mandate.GetProperty("id").GetString(), Amount = "12500", Currency = "TRY", SubjectRef = "customer-42",
+    Context = new IdentityAgentVerifyContext { ToolName = "create_transfer", RecipientRef = "payee-001" },
+    Action = "transfer.fast",
+    ArgumentsDigest = digest,
+    Reserve = true,
+    ReserveTtlSeconds = 120,
+});
+// Present only when mandateReservation.performed is true and outcome is allowed.
+var reservationId = evidence.GetProperty("mandateReservation").GetProperty("reservationId").GetString()!;
+
+try
+{
+    await RunYourTransferToolAsync(toolArguments);
+    await lunixi.Identity.Agents.CommitReservationAsync(reservationId, new IdentityAgentReservationCommitRequest
+    {
+        Amount = "12500", ArgumentsDigest = digest, IdempotencyKey = "order-42-commit-1",
+    });
+}
+catch
+{
+    await lunixi.Identity.Agents.ReleaseReservationAsync(reservationId,
+        new IdentityAgentReservationReleaseRequest { IdempotencyKey = "order-42-release-1" });
+    throw;
+}
+```
+
+- `Reserve = true` and `Consume = true` cannot be combined; `ReserveTtlSeconds` (10-900, default 300) needs `Reserve = true`. A hold that is neither committed nor released is given back when it expires.
+- Commit and release answer `outcome` (`committed`, `released`, or why not: `reservation_expired`, `reservation_committed`, `reservation_released`, `amount_mismatch`, `arguments_mismatch`) with `applied`. A committed hold is never reversed. A reservation that is not found throws `LunixiApiException` with `StatusCode` 404 and `Code` `identity.agent_mandate.reservation_not_found`.
+- With `Action`, `Amount` is no longer required with a mandate: actions that move no money (`account.balance_read`) send none. The context may carry `AccountRef`, `LookbackDays` (0-3660), `InstrumentRef` and `InstitutionRef` for actions limited by data scope or by an allow-list.
+- `ArgumentsDigest(value)` is `sha256:` and the hex SHA-256 of the canonical JSON (RFC 8785) of the value; members are sorted, so key order does not matter. It accepts a `JsonElement`, a `JsonNode`, dictionaries with string keys, lists and integers. Whole numbers only (decided by value: `1.0` is `1`; a fraction is refused): pass amounts and decimals as strings, or it throws `LunixiConfigurationException`.
+- The mandate is evidence: it does not start or stop a payment. Your own rule decides.
+
+#### User confirmation with a passkey
+
+When a mandate asks for the user's confirmation (an action with `RequiresConfirmation`, or an amount above `ConfirmationAbove`), the user confirms with a passkey on your own domain. Register the passkey's public key once, get a single-use challenge, let your page run the passkey prompt, then send the assertion.
+
+```csharp
+// Once, after the user created a passkey on your page: register its public key (a JWK).
+await lunixi.Identity.AgentConfirmationKeys.RegisterAsync(new IdentityAgentConfirmationKeyRegisterRequest
+{
+    Subject = new IdentityAgentMandateSubject { Id = "customer-42" },
+    CredentialId = credentialId,
+    PublicKey = new Dictionary<string, string?> { ["kty"] = "EC", ["crv"] = "P-256", ["x"] = x, ["y"] = y },
+    Algorithm = "ES256",
+    RpId = "shop.example.com",
+});
+
+// A held amount, in three steps: reserve (VerifyAsync with Reserve = true) → confirm → your tool → commit.
+var agents = lunixi.Identity.Agents;
+var challenge = await agents.CreateReservationConfirmationChallengeAsync(reservationId);
+// Your page calls navigator.credentials.get({ publicKey: { challenge: <challenge.challenge, base64url-decoded>,
+// rpId: "shop.example.com", allowCredentials: [...] } }) and posts the result back to your server.
+var confirmed = await agents.ConfirmReservationAsync(reservationId, new IdentityAgentReservationConfirmRequest
+{
+    IdempotencyKey = "order-42-confirm-1",
+    Confirmation = new IdentityAgentConfirmation
+    {
+        ChallengeId = challenge.GetProperty("challengeId").GetString(),
+        CredentialId = credentialId, ClientDataJSON = clientDataJson, AuthenticatorData = authenticatorData, Signature = signature,
+    },   // all base64url
+});
+if (confirmed.GetProperty("outcome").GetString() != "confirmed")
+{
+    // confirmation_invalid (see confirmationReason), reservation_expired, …: do not run the tool.
+    await agents.ReleaseReservationAsync(reservationId, new IdentityAgentReservationReleaseRequest { IdempotencyKey = "order-42-release-1" });
+    return;
+}
+try
+{
+    await RunYourTransferToolAsync(toolArguments);
+    // The hold is confirmed: the commit needs no assertion.
+    await agents.CommitReservationAsync(reservationId, new IdentityAgentReservationCommitRequest
+    {
+        Amount = "12500", ArgumentsDigest = digest, IdempotencyKey = "order-42-commit-1",
+    });
+}
+catch
+{
+    await agents.ReleaseReservationAsync(reservationId,   // the amount comes back
+        new IdentityAgentReservationReleaseRequest { IdempotencyKey = "order-42-release-1" });
+    throw;
+}
+```
+
+- `ConfirmReservationAsync` verifies the assertion and records it on the hold; the hold stays `reserved` (same expiry) and can still be released. Its `outcome` is `confirmed` (already confirmed: `confirmed` with `applied` false), `confirmation_invalid` with `confirmationReason`, `reservation_expired`, `reservation_committed` or `reservation_released`. You can also send the assertion directly with the commit (`IdentityAgentReservationCommitRequest.Confirmation`).
+- Commit, confirm and release answers always carry `userConfirmed` (a verified confirmation is recorded on the hold). When the mandate itself was confirmed with a passkey, a verify that debits or holds reads `agent.mandate.userConfirmed: true`; that is not a confirmation of this use.
+
+- A mandate itself can be confirmed: `AgentMandates.CreateConfirmationChallengeAsync(request)` with the exact request you will create, then `AgentMandates.CreateAsync` with the same request and `Confirmation`. The mandate then reads `userConfirmation` (`method` `passkey`, `confirmed`, `confirmedAt`, `credentialIdHash`). An assertion that does not verify is 400 `identity.agent_mandate.confirmation_invalid` with `details.reason` (`IdentityAgentValues.ConfirmationReasonCodes`).
+- When a hold needs confirmation, a commit without it answers `confirmation_required` and the hold stays open; a one-step debit (`Consume = true`) is refused with `confirmation_required`, so use reserve → confirm → commit.
+- `AgentConfirmationKeys.ListAsync(new IdentityAgentConfirmationKeyListRequest { Subject = …, Status = "active" })` (the customer id travels in the body), `RevokeAsync(keyId)`. The public key and the raw credential id are never returned.
+- `AgentMandates.ListReservationsAsync(mandateId, new IdentityAgentReservationListFilters { Status = "reserved" })` lists a mandate's holds with their state.
+- The SDK checks the shape and sizes of the assertion only; Lunixi verifies it against the registered key.
+
+#### Body binding, policy recommendation and verification records
+
+If the agent's signature covers the request body (`content-digest`), forward the `Content-Digest` header and the digest of the body you received; the raw body is never sent:
+
+```csharp
+var body = await ReadRawBodyAsync(httpContext.Request);   // the bytes as they arrived
+var signature = new IdentityAgentHttpSignature
+{
+    Method = request.Method, Authority = request.Host.Value, Path = request.Path,
+    Signature = request.Headers["Signature"], SignatureInput = request.Headers["Signature-Input"],
+    SignatureAgent = request.Headers["Signature-Agent"],
+    ContentDigest = request.Headers["Content-Digest"],
+    BodyDigest = IdentityAgentsClient.ContentDigest(body),   // "sha-256=:<base64>:"
+};
+```
+
+- The answer carries `bodyBound` (and `bodyDigestAlgorithm` when bound). `ContentDigest(body)` hashes bytes as they are and a string as UTF-8.
+- When you chose an agent policy in the panel (`strict`, `balanced` or `observe`), verify answers carry `recommendation` (`decision` `allow`, `deny` or `require_confirmation`, `reasonCodes`, `policy`, `policyVersion`; with `observe` also `wouldDecide`). It is advice about the agent's call: it never starts or stops a payment and is not a fraud decision; your own rule still decides. A hold made by the call stays held until you release it. `Agents.GetPolicyAsync()` reads the chosen policy (changed in the panel only).
+- `Agents.ListVerificationsAsync(new IdentityAgentVerificationListFilters { Recommendation = "deny", CreatedFrom = from })` and `Agents.GetVerificationAsync(verificationId)` read the durable record of every verification; a record that is not found throws with `StatusCode` 404 and `Code` `identity.agent_verification.not_found`.
+
 ## Marketplace sub-dealers
 
 ```csharp

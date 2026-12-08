@@ -181,6 +181,29 @@ public class CatalogParityTests
                 ["IDENTITY_AGENT_MANDATE_STATUSES"] = IdentityAgentValues.MandateStatuses,
                 ["IDENTITY_AGENT_MANDATE_REASON_CODES"] = IdentityAgentValues.MandateReasonCodes,
                 ["IDENTITY_AGENT_CONSUMPTION_SKIP_REASONS"] = IdentityAgentValues.ConsumptionSkipReasons,
+                ["IDENTITY_AGENT_ACTION_FAMILIES"] = IdentityAgentValues.ActionFamilies,
+                ["IDENTITY_AGENT_ACTIONS"] = IdentityAgentValues.Actions,
+                ["IDENTITY_AGENT_ACTION_NATURES"] = IdentityAgentValues.ActionNatures,
+                ["IDENTITY_AGENT_ACTION_LIMIT_FORMS"] = IdentityAgentValues.ActionLimitForms,
+                ["IDENTITY_AGENT_ACTION_RISKS"] = IdentityAgentValues.ActionRisks,
+                ["IDENTITY_AGENT_RESERVATION_OUTCOMES"] = IdentityAgentValues.ReservationOutcomes,
+                ["IDENTITY_AGENT_RESERVATION_STATUSES"] = IdentityAgentValues.ReservationStatuses,
+                ["IDENTITY_AGENT_VERIFY_CONTEXT_FIELDS"] = IdentityRoutes.AgentVerifyContextFields,
+                ["IDENTITY_AGENT_RESERVATION_COMMIT_FIELDS"] = IdentityRoutes.AgentReservationCommitFields,
+                ["IDENTITY_AGENT_RESERVATION_RELEASE_FIELDS"] = IdentityRoutes.AgentReservationReleaseFields,
+                ["IDENTITY_AGENT_RESERVATION_CONFIRM_FIELDS"] = IdentityRoutes.AgentReservationConfirmFields,
+                ["IDENTITY_AGENT_CONFIRMATION_FIELDS"] = IdentityRoutes.AgentConfirmationFields,
+                ["IDENTITY_AGENT_CONFIRMATION_KEY_REGISTER_FIELDS"] = IdentityRoutes.AgentConfirmationKeyRegisterFields,
+                ["IDENTITY_AGENT_CONFIRMATION_KEY_PUBLIC_KEY_FIELDS"] = IdentityRoutes.AgentConfirmationKeyPublicKeyFields,
+                ["IDENTITY_AGENT_HTTP_SIGNATURE_FIELDS"] = IdentityRoutes.AgentHttpSignatureFields,
+                ["IDENTITY_AGENT_RECOMMENDATION_DECISIONS"] = IdentityAgentValues.RecommendationDecisions,
+                ["IDENTITY_AGENT_POLICY_PRESETS"] = IdentityAgentValues.PolicyPresets,
+                ["IDENTITY_AGENT_RECOMMENDATION_REASON_CODES"] = IdentityAgentValues.RecommendationReasonCodes,
+                ["IDENTITY_AGENT_CONFIRMATION_REASON_CODES"] = IdentityAgentValues.ConfirmationReasonCodes,
+                ["IDENTITY_AGENT_CONFIRMATION_ALGORITHMS"] = IdentityAgentValues.ConfirmationAlgorithms,
+                ["IDENTITY_AGENT_CONFIRMATION_KEY_STATUSES"] = IdentityAgentValues.ConfirmationKeyStatuses,
+                ["IDENTITY_AGENT_CONTENT_DIGEST_ALGORITHMS"] = IdentityAgentValues.ContentDigestAlgorithms,
+                ["IDENTITY_AGENT_CONTENT_DIGEST_REASON_CODES"] = IdentityAgentValues.ContentDigestReasonCodes,
             },
             ["fraud"] = new()
             {
@@ -203,6 +226,16 @@ public class CatalogParityTests
                 ["NAMED_LIST_UPDATE_FIELDS"] = FraudNamedListValues.UpdateFields,
                 ["NAMED_LIST_ITEM_FIELDS"] = FraudNamedListValues.ItemFields,
                 ["NAMED_LIST_REMOVE_FIELDS"] = FraudNamedListValues.RemoveFields,
+                ["HISTORY_IMPORT_KINDS"] = FraudHistoryImportValues.Kinds,
+                ["HISTORY_IMPORT_STATUSES"] = FraudHistoryImportValues.Statuses,
+                ["HISTORY_IMPORT_LABEL_OUTCOMES"] = FraudHistoryImportValues.LabelOutcomes,
+                ["HISTORY_IMPORT_LIST_TYPES"] = FraudHistoryImportValues.ListTypes,
+                ["HISTORY_IMPORT_CREATE_FIELDS"] = FraudHistoryImportValues.CreateFields,
+                ["HISTORY_IMPORT_LABEL_FIELDS"] = FraudHistoryImportValues.LabelFields,
+                ["HISTORY_IMPORT_LIST_ENTRY_FIELDS"] = FraudHistoryImportValues.ListEntryFields,
+                ["HISTORY_IMPORT_CUSTOMER_PROFILE_FIELDS"] = FraudHistoryImportValues.CustomerProfileFields,
+                ["FRAUD_DECISION_WARNING_CODES"] = FraudDecisionWarningValues.Codes,
+                ["FRAUD_DECISION_WARNING_AFFECTS"] = FraudDecisionWarningValues.Affects,
             },
             ["payments"] = new()
             {
@@ -327,6 +360,7 @@ public class CatalogParityTests
         var expected = new Dictionary<string, Dictionary<string, (string Key, string Value)>>
         {
             ["wallet"] = new() { ["AMOUNT_PATTERN"] = ("$pattern", WalletRoutes.AmountPattern) },
+            ["fraud"] = new() { ["HISTORY_IMPORT_TIMESTAMP_PATTERN"] = ("$pattern", FraudHistoryImportValues.TimestampPattern) },
             ["bank-connect"] = new()
             {
                 ["BANK_TRANSFER_IDEMPOTENCY_KEY_PATTERN"] = ("$pattern", BankTransferRoutes.IdempotencyKeyPattern),

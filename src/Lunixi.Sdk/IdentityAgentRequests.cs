@@ -20,6 +20,17 @@ public sealed class IdentityAgentHttpSignature
     public string? Path { get; init; }
     /// <summary>The raw query string; a leading <c>?</c> is dropped.</summary>
     public string? Query { get; init; }
+    /// <summary>
+    /// The <c>Content-Digest</c> header, as received (at most 8192 characters); the server needs it when the signature covers
+    /// <c>content-digest</c>.
+    /// </summary>
+    public string? ContentDigest { get; init; }
+    /// <summary>
+    /// The digest you computed over the body you received, one member in <c>Content-Digest</c> syntax (<c>sha-256=:&lt;base64&gt;:</c>
+    /// or <c>sha-512=:&lt;base64&gt;:</c>, at most 160 characters); <see cref="IdentityAgentsClient.ContentDigest(string)"/> builds it.
+    /// The raw body is never sent. The answer then carries <c>bodyBound</c> (and <c>bodyDigestAlgorithm</c> when bound).
+    /// </summary>
+    public string? BodyDigest { get; init; }
 }
 
 /// <summary>
@@ -42,6 +53,17 @@ public sealed class IdentityAgentVerifyContext
     public string? ProductContext { get; init; }
     /// <summary>Your recipient reference (1-256 characters, no surrounding spaces); stored only as a keyed hash.</summary>
     public string? RecipientRef { get; init; }
+    /// <summary>
+    /// Your reference of the account the action reads (same rule as <see cref="RecipientRef"/>), checked against the data
+    /// scope of the mandate's action; stored only as a keyed hash.
+    /// </summary>
+    public string? AccountRef { get; init; }
+    /// <summary>How many days back the action reads, 0-3660.</summary>
+    public int? LookbackDays { get; init; }
+    /// <summary>Your reference of the instrument (card, fund, …), checked against the action's allow-list (same rule as <see cref="RecipientRef"/>).</summary>
+    public string? InstrumentRef { get; init; }
+    /// <summary>Your reference of the institution, checked against the action's allow-list (same rule as <see cref="RecipientRef"/>).</summary>
+    public string? InstitutionRef { get; init; }
 }
 
 /// <summary>The request of <see cref="IdentityAgentsClient.VerifyAsync"/> (<c>POST /api/v1/identity/agents/verify</c>).</summary>
@@ -57,7 +79,10 @@ public sealed class IdentityAgentVerifyRequest
     /// <c>identity.agent_verify.idempotency_conflict</c>.
     /// </summary>
     public string? IdempotencyKey { get; init; }
-    /// <summary>The UUID of a mandate to check; needs <see cref="Amount"/> and <see cref="Currency"/>.</summary>
+    /// <summary>
+    /// The UUID of a mandate to check; needs <see cref="Amount"/> and <see cref="Currency"/> unless <see cref="Action"/> is given
+    /// (an action that moves no money needs no amount).
+    /// </summary>
     public string? MandateId { get; init; }
     /// <summary>A positive canonical minor-unit string (<c>"12500"</c>); goes with <see cref="Currency"/>.</summary>
     public string? Amount { get; init; }
@@ -69,9 +94,28 @@ public sealed class IdentityAgentVerifyRequest
     public IdentityAgentVerifyContext? Context { get; init; }
     /// <summary>
     /// Debit the mandate. The server does it only for a verified agent with <see cref="SubjectRef"/> and a replay-protected
-    /// signature, and says why not in <c>mandateConsumption.skippedReason</c>.
+    /// signature, and says why not in <c>mandateConsumption.skippedReason</c>. Cannot be combined with <see cref="Reserve"/>.
     /// </summary>
     public bool? Consume { get; init; }
+    /// <summary>
+    /// Hold the amount (or the count) instead of debiting it. The answer's <c>mandateReservation.reservationId</c> is then
+    /// committed with <see cref="IdentityAgentsClient.CommitReservationAsync"/> once your tool succeeded, or released with
+    /// <see cref="IdentityAgentsClient.ReleaseReservationAsync"/> when it failed; a hold that is neither is given back when it
+    /// expires. Same conditions as a debit; cannot be combined with <see cref="Consume"/>.
+    /// </summary>
+    public bool? Reserve { get; init; }
+    /// <summary>How long the hold lives, 10-900 seconds (the server's default is 300); only with <c>Reserve = true</c>.</summary>
+    public int? ReserveTtlSeconds { get; init; }
+    /// <summary>
+    /// What the agent is about to do: an action code <c>&lt;family&gt;.&lt;type&gt;</c> (<see cref="IdentityAgentValues.Actions"/>,
+    /// e.g. <c>transfer.fast</c>) or <c>custom:&lt;name&gt;</c>.
+    /// </summary>
+    public string? Action { get; init; }
+    /// <summary>
+    /// The digest of the exact tool arguments (<c>sha256:</c> and 64 lowercase hex), from
+    /// <see cref="IdentityAgentsClient.ArgumentsDigest"/>; a hold is bound to it.
+    /// </summary>
+    public string? ArgumentsDigest { get; init; }
 }
 
 /// <summary>The subject of a mandate: only your own customer id (<c>type</c> <c>account</c>).</summary>
@@ -129,6 +173,198 @@ public sealed class IdentityAgentMandateCreateRequest
     public DateTimeOffset? ValidFrom { get; init; }
     /// <summary>Required: end of validity, at most 366 days after the start.</summary>
     public DateTimeOffset? ValidUntil { get; init; }
+    /// <summary>The allowed actions (1-50, each code once); when given, only these actions are covered.</summary>
+    public IReadOnlyList<IdentityAgentMandateAction>? Actions { get; init; }
+    /// <summary>
+    /// The allowed tool names (1-50, each 1-128 of <c>A-Z a-z 0-9 . _ : / -</c>), compared with <c>context.toolName</c> of
+    /// <see cref="IdentityAgentsClient.VerifyAsync"/>.
+    /// </summary>
+    public IReadOnlyList<string>? Tools { get; init; }
+    /// <summary>The host the mandate is valid for (the authority the agent's request reached, at most 260 characters).</summary>
+    public string? Audience { get; init; }
+    /// <summary>Limits per time window (1-5 rules, one per window).</summary>
+    public IReadOnlyList<IdentityAgentMandateVelocity>? Velocity { get; init; }
+    /// <summary>
+    /// Above this amount the evidence carries "user confirmation required": a non-negative canonical minor-unit string
+    /// (<c>"0"</c> for every amount).
+    /// </summary>
+    public string? ConfirmationAbove { get; init; }
+    /// <summary>
+    /// The passkey assertion for the challenge of <see cref="IdentityAgentMandatesClient.CreateConfirmationChallengeAsync"/>; not
+    /// sent by that call itself. The created mandate then reads <c>userConfirmation</c> <c>{ method: "passkey", confirmed: true,
+    /// confirmedAt, credentialIdHash }</c>.
+    /// </summary>
+    public IdentityAgentConfirmation? Confirmation { get; init; }
+}
+
+/// <summary>
+/// The user's confirmation of an agent mandate or of a held amount: the passkey assertion your page received from
+/// <c>navigator.credentials.get()</c>. <c>type</c> is always <c>webauthn</c>; every value except <see cref="ChallengeId"/> is
+/// base64url without padding. The SDK checks the shape and sizes only; Lunixi verifies the signature against the key registered
+/// with <see cref="IdentityAgentConfirmationKeysClient.RegisterAsync"/>.
+/// </summary>
+public sealed class IdentityAgentConfirmation
+{
+    /// <summary>Required: <c>challengeId</c> of the challenge (a UUID; single use, valid for 5 minutes).</summary>
+    public string? ChallengeId { get; init; }
+    /// <summary>Required: the credential's <c>rawId</c>, base64url (at most 1364 characters).</summary>
+    public string? CredentialId { get; init; }
+    /// <summary>Required: <c>response.clientDataJSON</c>, base64url (at most 4096 characters).</summary>
+    public string? ClientDataJSON { get; init; }
+    /// <summary>Required: <c>response.authenticatorData</c>, base64url (at most 2048 characters).</summary>
+    public string? AuthenticatorData { get; init; }
+    /// <summary>Required: <c>response.signature</c>, base64url (at most 1024 characters).</summary>
+    public string? Signature { get; init; }
+}
+
+/// <summary>
+/// The request of <see cref="IdentityAgentConfirmationKeysClient.RegisterAsync"/> (<c>POST /api/v1/identity/agent-confirmation-keys</c>):
+/// the public key of a passkey your user created on your domain. The subject and the credential id are stored only as keyed hashes.
+/// </summary>
+public sealed class IdentityAgentConfirmationKeyRegisterRequest
+{
+    /// <summary>Required: the customer (the same one the mandate names).</summary>
+    public IdentityAgentMandateSubject? Subject { get; init; }
+    /// <summary>Required: the credential's <c>rawId</c>, base64url (at most 1364 characters).</summary>
+    public string? CredentialId { get; init; }
+    /// <summary>
+    /// Required: the public key as a JWK (<c>kty</c> <c>EC</c>, <c>RSA</c> or <c>OKP</c> and the members of
+    /// <see cref="IdentityRoutes.AgentConfirmationKeyPublicKeyFields"/>, string values) matching <see cref="Algorithm"/> (ES256:
+    /// <c>EC</c> <c>P-256</c> with <c>x</c>, <c>y</c>; RS256: <c>RSA</c> with <c>n</c>, <c>e</c>; EdDSA: <c>OKP</c> <c>Ed25519</c>
+    /// with <c>x</c>); a private member such as <c>d</c> is refused.
+    /// </summary>
+    public IReadOnlyDictionary<string, string?>? PublicKey { get; init; }
+    /// <summary>Required: one of <see cref="IdentityAgentValues.ConfirmationAlgorithms"/>.</summary>
+    public string? Algorithm { get; init; }
+    /// <summary>Required: the domain the passkey is bound to; one of your registered domains (at most 253 characters).</summary>
+    public string? RpId { get; init; }
+}
+
+/// <summary>
+/// The request of <see cref="IdentityAgentConfirmationKeysClient.ListAsync"/> (<c>POST /api/v1/identity/agent-confirmation-keys/query</c>);
+/// the customer travels in the body, not in the URL.
+/// </summary>
+public sealed class IdentityAgentConfirmationKeyListRequest
+{
+    /// <summary>Required: the customer.</summary>
+    public IdentityAgentMandateSubject? Subject { get; init; }
+    /// <summary>One of <see cref="IdentityAgentValues.ConfirmationKeyStatuses"/>.</summary>
+    public string? Status { get; init; }
+    /// <summary>Page size, 1-100.</summary>
+    public int? Limit { get; init; }
+    /// <summary>The previous page's <see cref="LunixiPage.NextCursor"/>, sent back unchanged (at most 512 characters).</summary>
+    public string? Cursor { get; init; }
+}
+
+/// <summary>
+/// One allowed action of a mandate (<c>actions[]</c>). <see cref="Attributes"/> are accepted only for an action outside the
+/// catalog (<see cref="IdentityAgentValues.Actions"/>); without them the most cautious defaults apply.
+/// </summary>
+public sealed class IdentityAgentMandateAction
+{
+    /// <summary>Required: an action code <c>&lt;family&gt;.&lt;type&gt;</c> or <c>custom:&lt;name&gt;</c>.</summary>
+    public string? Code { get; init; }
+    /// <summary>The attributes of an action outside the catalog.</summary>
+    public IdentityAgentActionAttributes? Attributes { get; init; }
+    /// <summary>The limits of this action.</summary>
+    public IdentityAgentActionLimits? Limits { get; init; }
+    /// <summary>Whether evidence for this action carries "user confirmation required"; without it the catalog default applies.</summary>
+    public bool? RequiresConfirmation { get; init; }
+}
+
+/// <summary>The attributes of an action outside the catalog.</summary>
+public sealed class IdentityAgentActionAttributes
+{
+    /// <summary>One of <see cref="IdentityAgentValues.ActionNatures"/>.</summary>
+    public string? Nature { get; init; }
+    /// <summary>1-4 of <see cref="IdentityAgentValues.ActionLimitForms"/>.</summary>
+    public IReadOnlyList<string>? LimitForms { get; init; }
+    /// <summary>One of <see cref="IdentityAgentValues.ActionRisks"/>.</summary>
+    public string? Risk { get; init; }
+    /// <summary>Whether the user can undo the action.</summary>
+    public bool? Reversible { get; init; }
+}
+
+/// <summary>The limits of one action: amounts are positive canonical minor-unit strings in the mandate currency.</summary>
+public sealed class IdentityAgentActionLimits
+{
+    /// <summary>The most one use may move (<c>"25000"</c>).</summary>
+    public string? PerTransactionMax { get; init; }
+    /// <summary>The most all uses may move together; at least <see cref="PerTransactionMax"/>.</summary>
+    public string? TotalMax { get; init; }
+    /// <summary>The most uses of this action, 1-1,000,000.</summary>
+    public int? MaxCount { get; init; }
+    /// <summary>What the action may read.</summary>
+    public IdentityAgentActionDataScope? DataScope { get; init; }
+    /// <summary>Who or what the action may target.</summary>
+    public IdentityAgentActionAllowList? AllowList { get; init; }
+}
+
+/// <summary>The data scope of an action; at least one field.</summary>
+public sealed class IdentityAgentActionDataScope
+{
+    /// <summary>The accounts the action may read (1-50 references); stored only as keyed hashes.</summary>
+    public IReadOnlyList<string>? AccountRefs { get; init; }
+    /// <summary>How many days back the action may read, 1-3660.</summary>
+    public int? LookbackDays { get; init; }
+}
+
+/// <summary>The allow-list of an action; at least one list. References are stored only as keyed hashes.</summary>
+public sealed class IdentityAgentActionAllowList
+{
+    /// <summary>Allowed recipients (1-50 references).</summary>
+    public IReadOnlyList<string>? RecipientRefs { get; init; }
+    /// <summary>Allowed instruments (1-50 references).</summary>
+    public IReadOnlyList<string>? InstrumentRefs { get; init; }
+    /// <summary>Allowed institutions (1-50 references).</summary>
+    public IReadOnlyList<string>? InstitutionRefs { get; init; }
+}
+
+/// <summary>A limit per time window of a mandate (<c>velocity[]</c>): at least one of <see cref="MaxAmount"/> and <see cref="MaxCount"/>.</summary>
+public sealed class IdentityAgentMandateVelocity
+{
+    /// <summary>Required: the sliding window, 60-2,678,400 seconds (31 days); one rule per window.</summary>
+    public int? WindowSeconds { get; init; }
+    /// <summary>The most amount per window: a positive canonical minor-unit string.</summary>
+    public string? MaxAmount { get; init; }
+    /// <summary>The most uses per window, 1-1,000,000.</summary>
+    public int? MaxCount { get; init; }
+}
+
+/// <summary>
+/// The request of <see cref="IdentityAgentsClient.CommitReservationAsync"/>: the amount and arguments digest must be the ones
+/// the hold was made with (leave the amount out for an action that moves no money).
+/// </summary>
+public sealed class IdentityAgentReservationCommitRequest
+{
+    /// <summary>The held amount: a positive canonical minor-unit string.</summary>
+    public string? Amount { get; init; }
+    /// <summary>The digest the hold was made with (<c>sha256:</c> and 64 lowercase hex).</summary>
+    public string? ArgumentsDigest { get; init; }
+    /// <summary>Required: 8-128 of <c>A-Z a-z 0-9 . _ : -</c>, sent in the body; the same key returns the first answer.</summary>
+    public string? IdempotencyKey { get; init; }
+    /// <summary>
+    /// The passkey assertion for the challenge of <see cref="IdentityAgentsClient.CreateReservationConfirmationChallengeAsync"/>.
+    /// When the hold needs the user's confirmation, a commit without it answers <c>outcome</c> <c>confirmation_required</c> and the
+    /// hold stays open; an assertion that does not verify answers <c>confirmation_invalid</c> with <c>confirmationReason</c>.
+    /// </summary>
+    public IdentityAgentConfirmation? Confirmation { get; init; }
+}
+
+/// <summary>The request of <see cref="IdentityAgentsClient.ConfirmReservationAsync"/>: both members are required.</summary>
+public sealed class IdentityAgentReservationConfirmRequest
+{
+    /// <summary>Required: the passkey assertion for the challenge of <see cref="IdentityAgentsClient.CreateReservationConfirmationChallengeAsync"/>.</summary>
+    public IdentityAgentConfirmation? Confirmation { get; init; }
+    /// <summary>Required: 8-128 of <c>A-Z a-z 0-9 . _ : -</c>, sent in the body; the same key returns the first answer.</summary>
+    public string? IdempotencyKey { get; init; }
+}
+
+/// <summary>The request of <see cref="IdentityAgentsClient.ReleaseReservationAsync"/>.</summary>
+public sealed class IdentityAgentReservationReleaseRequest
+{
+    /// <summary>Required: 8-128 of <c>A-Z a-z 0-9 . _ : -</c>, sent in the body; the same key returns the first answer.</summary>
+    public string? IdempotencyKey { get; init; }
 }
 
 /// <summary>The filters of <see cref="IdentityAgentMandatesClient.ListAsync"/>.</summary>
@@ -140,4 +376,38 @@ public sealed class IdentityAgentMandateListFilters
     public string? Cursor { get; init; }
     /// <summary>One of <see cref="IdentityAgentValues.MandateStatuses"/>.</summary>
     public string? Status { get; init; }
+}
+
+/// <summary>The filters of <see cref="IdentityAgentMandatesClient.ListReservationsAsync"/>.</summary>
+public sealed class IdentityAgentReservationListFilters
+{
+    /// <summary>Page size, 1-100.</summary>
+    public int? Limit { get; init; }
+    /// <summary>The previous page's <see cref="LunixiPage.NextCursor"/>, sent back unchanged (at most 512 characters).</summary>
+    public string? Cursor { get; init; }
+    /// <summary><c>reserved</c>, <c>committed</c>, <c>released</c> or <c>expired</c> (the first four of <see cref="IdentityAgentValues.ReservationStatuses"/>).</summary>
+    public string? Status { get; init; }
+}
+
+/// <summary>The filters of <see cref="IdentityAgentsClient.ListVerificationsAsync"/>.</summary>
+public sealed class IdentityAgentVerificationListFilters
+{
+    /// <summary>Page size, 1-100 (the server's default is 25).</summary>
+    public int? Limit { get; init; }
+    /// <summary>The previous page's <see cref="LunixiPage.NextCursor"/>, sent back unchanged (at most 512 characters).</summary>
+    public string? Cursor { get; init; }
+    /// <summary>One of <see cref="IdentityAgentValues.Classifications"/>.</summary>
+    public string? Classification { get; init; }
+    /// <summary>A mandate UUID.</summary>
+    public string? MandateId { get; init; }
+    /// <summary>An action code (<see cref="IdentityAgentValues.IsActionCode"/>).</summary>
+    public string? Action { get; init; }
+    /// <summary>
+    /// One of <see cref="IdentityAgentValues.RecommendationDecisions"/>; only verifications made after you chose a policy carry one.
+    /// </summary>
+    public string? Recommendation { get; init; }
+    /// <summary>Created at or after this instant.</summary>
+    public DateTimeOffset? CreatedFrom { get; init; }
+    /// <summary>Created at or before this instant.</summary>
+    public DateTimeOffset? CreatedTo { get; init; }
 }

@@ -57,7 +57,16 @@ public class IdentityAgentTests
         Assert.Equal(Mandates + "/:mandateId/revoke", IdentityRoutes.All["revokeAgentMandate"].Path);
         Assert.Equal(LunixiRoute.KeyNone, IdentityRoutes.All["verifyAgent"].IdempotencyKeyRule);
         Assert.Equal(new[] { "api", "mcp" }, IdentityAgentValues.Surfaces);
-        Assert.Equal(11, IdentityAgentErrorCodes.All.Count);
+        Assert.Equal(28, IdentityAgentErrorCodes.All.Count);
+        Assert.Equal("/api/v1/identity/agents/reservations/:reservationId/commit", IdentityRoutes.All["commitAgentReservation"].Path);
+        Assert.Equal(new[] { "idempotencyKey" }, IdentityRoutes.All["releaseAgentReservation"].Required);
+        Assert.Equal(70, IdentityAgentValues.Actions.Count);
+        Assert.Equal(13, IdentityAgentValues.ActionFamilies.Count);
+        Assert.Equal(26, IdentityAgentValues.MandateReasonCodes.Count);
+        Assert.Equal(new[] { "reserved", "committed", "released", "expired", "rejected" }, IdentityAgentValues.ReservationStatuses);
+        Assert.All(IdentityAgentValues.Actions, code => Assert.Contains(code.Split('.')[0], IdentityAgentValues.ActionFamilies));
+        Assert.True(IdentityAgentValues.IsActionCode("custom:gift_card_order"));
+        Assert.False(IdentityAgentValues.IsActionCode("Transfer.Fast"));
     }
 
     [Fact]
@@ -388,6 +397,356 @@ public class IdentityAgentTests
             Assert.Equal(IdentityAgentErrorCodes.MandateNotFound, revoke.Code);
             var list = await Assert.ThrowsAsync<LunixiApiException>(() => client.Identity.AgentMandates.ListAsync());
             Assert.Equal(404, list.StatusCode);
+        }
+    }
+
+    private const string ReservationId = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    private static readonly string Digest = "sha256:" + string.Concat(Enumerable.Repeat("0f", 32));
+    private const string Step =
+        "{\"mandateId\":\"" + MandateId + "\",\"reservationId\":\"" + ReservationId + "\",\"outcome\":\"committed\",\"applied\":true," +
+        "\"replayed\":false,\"reservationStatus\":\"committed\",\"status\":\"active\",\"consumedTotal\":\"12500\",\"consumedCount\":1," +
+        "\"availableTotal\":\"187500\"}";
+
+    [Fact]
+    public async Task VerifySendsReserveActionDigestAndTheScopeContext()
+    {
+        var reserved = Verification.Replace("\"proof\":", "\"mandateReservation\":{\"requested\":true,\"performed\":true,\"outcome\":\"allowed\"," +
+            "\"reservationId\":\"" + ReservationId + "\",\"expiresAt\":\"2026-12-08T10:02:00.000Z\",\"reservationStatus\":\"reserved\"," +
+            "\"replayed\":false,\"status\":\"active\",\"availableTotal\":\"187500\",\"futureField\":1},\"proof\":");
+        var (client, requests) = RecordingClient.Create(_ => FakeHandler.Json("{\"success\":true,\"data\":" + reserved + "}"));
+        using (client)
+        {
+            var result = await client.Identity.Agents.VerifyAsync(new IdentityAgentVerifyRequest
+            {
+                AgentProof = new IdentityAgentProof { HttpSignature = Signature },
+                Surface = "mcp",
+                IdempotencyKey = "agk_test-0007",
+                MandateId = MandateId,
+                Amount = "12500",
+                Currency = "TRY",
+                SubjectRef = "customer-test-42",
+                Action = "transfer.fast",
+                ArgumentsDigest = Digest,
+                Reserve = true,
+                ReserveTtlSeconds = 120,
+                Context = new IdentityAgentVerifyContext
+                {
+                    AccountRef = "account-001",
+                    LookbackDays = 0,
+                    InstrumentRef = "instrument-001",
+                    InstitutionRef = "institution-001",
+                },
+            });
+            Assert.Equal(ReservationId, result.GetProperty("mandateReservation").GetProperty("reservationId").GetString());
+            using var body = JsonDocument.Parse(Assert.Single(requests).Body!);
+            var root = body.RootElement;
+            Assert.True(root.GetProperty("reserve").GetBoolean());
+            Assert.Equal(120, root.GetProperty("reserveTtlSeconds").GetInt32());
+            Assert.Equal("transfer.fast", root.GetProperty("action").GetString());
+            Assert.Equal(Digest, root.GetProperty("argumentsDigest").GetString());
+            Assert.False(root.TryGetProperty("consume", out _));
+            Assert.Equal("{\"accountRef\":\"account-001\",\"lookbackDays\":0,\"instrumentRef\":\"instrument-001\",\"institutionRef\":\"institution-001\"}",
+                root.GetProperty("context").GetRawText());
+        }
+    }
+
+    [Fact]
+    public async Task AnActionThatMovesNoMoneyNeedsNoAmountWithAMandate()
+    {
+        var (client, requests) = RecordingClient.Create(_ => FakeHandler.Json("{\"success\":true,\"data\":" + Verification + "}"));
+        using (client)
+        {
+            foreach (var action in new[] { "account.balance_read", "custom:loyalty-lookup", "unlisted.read_only" })
+                await client.Identity.Agents.VerifyAsync(new IdentityAgentVerifyRequest
+                {
+                    Surface = "mcp",
+                    IdempotencyKey = "agk_test-0008",
+                    MandateId = MandateId,
+                    Action = action,
+                });
+            Assert.Equal(3, requests.Count);
+            using var body = JsonDocument.Parse(requests[0].Body!);
+            Assert.False(body.RootElement.TryGetProperty("amount", out _));
+            Assert.False(body.RootElement.TryGetProperty("currency", out _));
+        }
+    }
+
+    [Fact]
+    public async Task VerifyRefusesTheNewFieldsBeforeSending()
+    {
+        var (client, requests) = RecordingClient.Create();
+        using (client)
+        {
+            var agents = client.Identity.Agents;
+            async Task<string> Refused(IdentityAgentVerifyRequest request)
+                => (await Assert.ThrowsAsync<LunixiConfigurationException>(() => agents.VerifyAsync(request))).Message;
+
+            Assert.Contains("reserve and consume cannot both be true", await Refused(new IdentityAgentVerifyRequest
+            { Surface = "mcp", IdempotencyKey = "agk_test-0002", Reserve = true, Consume = true }));
+            Assert.Contains("reserveTtlSeconds is only accepted with Reserve = true", await Refused(new IdentityAgentVerifyRequest
+            { Surface = "mcp", IdempotencyKey = "agk_test-0002", ReserveTtlSeconds = 120 }));
+            Assert.Contains("reserveTtlSeconds is only accepted with Reserve = true", await Refused(new IdentityAgentVerifyRequest
+            { Surface = "mcp", IdempotencyKey = "agk_test-0002", Reserve = false, ReserveTtlSeconds = 120 }));
+            Assert.Contains("reserveTtlSeconds must be an integer from 10 to 900", await Refused(new IdentityAgentVerifyRequest
+            { Surface = "mcp", IdempotencyKey = "agk_test-0002", Reserve = true, ReserveTtlSeconds = 9 }));
+            Assert.Contains("reserveTtlSeconds must be an integer from 10 to 900", await Refused(new IdentityAgentVerifyRequest
+            { Surface = "mcp", IdempotencyKey = "agk_test-0002", Reserve = true, ReserveTtlSeconds = 901 }));
+            foreach (var action in new[] { "Transfer.Fast", "transfer", "custom:", "a.b.c" })
+                Assert.Contains("action has an invalid format", await Refused(new IdentityAgentVerifyRequest
+                { Surface = "mcp", IdempotencyKey = "agk_test-0002", Action = action }));
+            foreach (var digest in new[] { "sha256:" + string.Concat(Enumerable.Repeat("0F", 32)), string.Concat(Enumerable.Repeat("0f", 32)) })
+                Assert.Contains("argumentsDigest has an invalid format", await Refused(new IdentityAgentVerifyRequest
+                { Surface = "mcp", IdempotencyKey = "agk_test-0002", ArgumentsDigest = digest }));
+            Assert.Contains("amount and currency go together", await Refused(new IdentityAgentVerifyRequest
+            { Surface = "mcp", IdempotencyKey = "agk_test-0002", Action = "transfer.fast", Amount = "100" }));
+            foreach (var days in new[] { -1, 3661 })
+                Assert.Contains("context.lookbackDays", await Refused(new IdentityAgentVerifyRequest
+                { Surface = "mcp", IdempotencyKey = "agk_test-0002", Context = new IdentityAgentVerifyContext { LookbackDays = days } }));
+            var spaced = await Refused(new IdentityAgentVerifyRequest
+            { Surface = "mcp", IdempotencyKey = "agk_test-0002", Context = new IdentityAgentVerifyContext { AccountRef = " account-with-space " } });
+            Assert.Contains("context.accountRef", spaced);
+            Assert.DoesNotContain("account-with-space", spaced);
+            Assert.Contains("context.instrumentRef", await Refused(new IdentityAgentVerifyRequest
+            { Surface = "mcp", IdempotencyKey = "agk_test-0002", Context = new IdentityAgentVerifyContext { InstrumentRef = new string('i', 257) } }));
+            Assert.Contains("context.institutionRef", await Refused(new IdentityAgentVerifyRequest
+            { Surface = "mcp", IdempotencyKey = "agk_test-0002", Context = new IdentityAgentVerifyContext { InstitutionRef = " " } }));
+            Assert.Empty(requests);
+        }
+    }
+
+    [Fact]
+    public async Task CommitAndReleaseGoToTheReservationRoutes()
+    {
+        var (client, requests) = RecordingClient.Create(request => FakeHandler.Json(request.RequestUri!.AbsolutePath.EndsWith("/release", StringComparison.Ordinal)
+            ? "{\"success\":true,\"code\":\"identity.agent_mandate.release_rejected\",\"data\":" +
+              Step.Replace("\"outcome\":\"committed\",\"applied\":true", "\"outcome\":\"reservation_committed\",\"applied\":false") + "}"
+            : "{\"success\":true,\"code\":\"identity.agent_mandate.reservation_committed\",\"data\":" + Step + "}"));
+        using (client)
+        {
+            var committed = await client.Identity.Agents.CommitReservationAsync(ReservationId, new IdentityAgentReservationCommitRequest
+            {
+                Amount = "12500",
+                ArgumentsDigest = Digest,
+                IdempotencyKey = "commit-test-0001",
+            });
+            Assert.Equal("committed", committed.GetProperty("outcome").GetString());
+            Assert.Equal("POST", requests[0].Method);
+            Assert.Equal("/api/v1/identity/agents/reservations/" + ReservationId + "/commit", requests[0].PathAndQuery);
+            Assert.Null(requests[0].IdempotencyKey);
+            Assert.Equal("{\"amount\":\"12500\",\"argumentsDigest\":\"" + Digest + "\",\"idempotencyKey\":\"commit-test-0001\"}", requests[0].Body);
+
+            var released = await client.Identity.Agents.ReleaseReservationAsync(ReservationId,
+                new IdentityAgentReservationReleaseRequest { IdempotencyKey = "release-test-0001" });
+            Assert.False(released.GetProperty("applied").GetBoolean());
+            Assert.Equal("/api/v1/identity/agents/reservations/" + ReservationId + "/release", requests[1].PathAndQuery);
+            Assert.Equal("{\"idempotencyKey\":\"release-test-0001\"}", requests[1].Body);
+
+            await client.Identity.Agents.CommitReservationAsync(ReservationId, new IdentityAgentReservationCommitRequest { IdempotencyKey = "commit-test-0002" });
+            Assert.Equal("{\"idempotencyKey\":\"commit-test-0002\"}", requests[2].Body);
+        }
+    }
+
+    [Fact]
+    public async Task CommitAndReleaseRefuseBadInputBeforeSending()
+    {
+        var (client, requests) = RecordingClient.Create();
+        using (client)
+        {
+            var agents = client.Identity.Agents;
+            var commit = new IdentityAgentReservationCommitRequest { IdempotencyKey = "commit-test-0001" };
+            Assert.Contains("reservationId must be a UUID", (await Assert.ThrowsAsync<LunixiConfigurationException>(() =>
+                agents.CommitReservationAsync("42", commit))).Message);
+            Assert.Contains("reservationId must be a UUID", (await Assert.ThrowsAsync<LunixiConfigurationException>(() =>
+                agents.ReleaseReservationAsync(null!, new IdentityAgentReservationReleaseRequest { IdempotencyKey = "release-test-0001" }))).Message);
+            Assert.Contains("must be an object", (await Assert.ThrowsAsync<LunixiConfigurationException>(() =>
+                agents.CommitReservationAsync(ReservationId, null!))).Message);
+            Assert.Contains("idempotencyKey has an invalid format", (await Assert.ThrowsAsync<LunixiConfigurationException>(() =>
+                agents.CommitReservationAsync(ReservationId, new IdentityAgentReservationCommitRequest { IdempotencyKey = "x" }))).Message);
+            Assert.Contains("amount must be a canonical string", (await Assert.ThrowsAsync<LunixiConfigurationException>(() =>
+                agents.CommitReservationAsync(ReservationId, new IdentityAgentReservationCommitRequest { IdempotencyKey = "commit-test-0001", Amount = "125.00" }))).Message);
+            Assert.Contains("argumentsDigest", (await Assert.ThrowsAsync<LunixiConfigurationException>(() =>
+                agents.CommitReservationAsync(ReservationId, new IdentityAgentReservationCommitRequest { IdempotencyKey = "commit-test-0001", ArgumentsDigest = "sha256:abc" }))).Message);
+            Assert.Contains("idempotencyKey is required", (await Assert.ThrowsAsync<LunixiConfigurationException>(() =>
+                agents.ReleaseReservationAsync(ReservationId, new IdentityAgentReservationReleaseRequest()))).Message);
+            Assert.Empty(requests);
+        }
+    }
+
+    [Fact]
+    public async Task AReservationThatIsNotFoundThrowsAnApiErrorWith404()
+    {
+        const string notFound = "{\"success\":false,\"code\":\"identity.agent_mandate.reservation_not_found\"," +
+            "\"message\":\"Agent mandate reservation not found.\",\"meta\":{\"statusCode\":404}}";
+        foreach (var status in new[] { HttpStatusCode.NotFound, HttpStatusCode.OK })
+        {
+            var (client, _) = RecordingClient.Create(_ => FakeHandler.Json(notFound, status));
+            using (client)
+            {
+                var commit = await Assert.ThrowsAsync<LunixiApiException>(() => client.Identity.Agents.CommitReservationAsync(ReservationId,
+                    new IdentityAgentReservationCommitRequest { IdempotencyKey = "commit-test-0001" }));
+                Assert.Equal(404, commit.StatusCode);
+                Assert.Equal(IdentityAgentErrorCodes.ReservationNotFound, commit.Code);
+                var release = await Assert.ThrowsAsync<LunixiApiException>(() => client.Identity.Agents.ReleaseReservationAsync(ReservationId,
+                    new IdentityAgentReservationReleaseRequest { IdempotencyKey = "release-test-0001" }));
+                Assert.Equal(404, release.StatusCode);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task CreateSendsActionsToolsAudienceVelocityAndConfirmationAbove()
+    {
+        var scoped = Mandate.Replace("\"documentVerifiable\":false}", "\"documentVerifiable\":false,\"actions\":[{\"code\":\"account.transactions_read\"," +
+            "\"limits\":{\"dataScope\":{\"accountHashes\":[\"h_0a0a0a\"],\"lookbackDays\":90}}}],\"tools\":[\"read_transactions\"]," +
+            "\"audience\":\"mcp.example.com\",\"velocity\":[{\"windowSeconds\":86400,\"maxCount\":5}],\"confirmationAbove\":\"0\"," +
+            "\"actionCatalogVersion\":1,\"actionUsage\":{\"transfer.fast\":{\"consumedTotal\":\"0\",\"consumedCount\":0}},\"futureField\":true}");
+        var (client, requests) = RecordingClient.Create(_ => FakeHandler.Json("{\"success\":true,\"data\":" + scoped + "}"));
+        using (client)
+        {
+            var valid = ValidMandate();
+            var mandate = await client.Identity.AgentMandates.CreateAsync(new IdentityAgentMandateCreateRequest
+            {
+                Subject = valid.Subject,
+                Agent = valid.Agent,
+                Limits = valid.Limits,
+                ValidUntil = valid.ValidUntil,
+                Actions =
+                [
+                    new IdentityAgentMandateAction
+                    {
+                        Code = "transfer.fast",
+                        Limits = new IdentityAgentActionLimits
+                        {
+                            PerTransactionMax = "25000",
+                            TotalMax = "100000",
+                            MaxCount = 20,
+                            AllowList = new IdentityAgentActionAllowList
+                            {
+                                RecipientRefs = ["payee-001"],
+                                InstrumentRefs = ["instrument-001"],
+                                InstitutionRefs = ["institution-001"],
+                            },
+                        },
+                        RequiresConfirmation = true,
+                    },
+                    new IdentityAgentMandateAction
+                    {
+                        Code = "account.transactions_read",
+                        Limits = new IdentityAgentActionLimits { DataScope = new IdentityAgentActionDataScope { AccountRefs = ["account-001"], LookbackDays = 90 } },
+                    },
+                    new IdentityAgentMandateAction
+                    {
+                        Code = "custom:gift_card_order",
+                        Attributes = new IdentityAgentActionAttributes { Nature = "money_movement", LimitForms = ["amount", "count"], Risk = "medium", Reversible = false },
+                    },
+                ],
+                Tools = ["create_transfer", "read_transactions"],
+                Audience = "mcp.example.com",
+                Velocity =
+                [
+                    new IdentityAgentMandateVelocity { WindowSeconds = 86_400, MaxAmount = "100000", MaxCount = 5 },
+                    new IdentityAgentMandateVelocity { WindowSeconds = 3_600, MaxCount = 2 },
+                ],
+                ConfirmationAbove = "0",
+            });
+            Assert.Equal(1, mandate.GetProperty("actionCatalogVersion").GetInt32());
+            using var body = JsonDocument.Parse(Assert.Single(requests).Body!);
+            var root = body.RootElement;
+            Assert.Equal("{\"code\":\"transfer.fast\",\"limits\":{\"perTransactionMax\":\"25000\",\"totalMax\":\"100000\",\"maxCount\":20," +
+                "\"allowList\":{\"recipientRefs\":[\"payee-001\"],\"instrumentRefs\":[\"instrument-001\"],\"institutionRefs\":[\"institution-001\"]}}," +
+                "\"requiresConfirmation\":true}", root.GetProperty("actions")[0].GetRawText());
+            Assert.Equal("{\"code\":\"account.transactions_read\",\"limits\":{\"dataScope\":{\"accountRefs\":[\"account-001\"],\"lookbackDays\":90}}}",
+                root.GetProperty("actions")[1].GetRawText());
+            Assert.Equal("{\"code\":\"custom:gift_card_order\",\"attributes\":{\"nature\":\"money_movement\",\"limitForms\":[\"amount\",\"count\"]," +
+                "\"risk\":\"medium\",\"reversible\":false}}", root.GetProperty("actions")[2].GetRawText());
+            Assert.Equal("[\"create_transfer\",\"read_transactions\"]", root.GetProperty("tools").GetRawText());
+            Assert.Equal("mcp.example.com", root.GetProperty("audience").GetString());
+            Assert.Equal("[{\"windowSeconds\":86400,\"maxAmount\":\"100000\",\"maxCount\":5},{\"windowSeconds\":3600,\"maxCount\":2}]",
+                root.GetProperty("velocity").GetRawText());
+            Assert.Equal("0", root.GetProperty("confirmationAbove").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task CreateRefusesBadActionsToolsAndVelocityBeforeSending()
+    {
+        var (client, requests) = RecordingClient.Create();
+        using (client)
+        {
+            var mandates = client.Identity.AgentMandates;
+            var valid = ValidMandate();
+            IdentityAgentMandateCreateRequest With(
+                IReadOnlyList<IdentityAgentMandateAction>? actions = null,
+                IReadOnlyList<string>? tools = null,
+                string? audience = null,
+                IReadOnlyList<IdentityAgentMandateVelocity>? velocity = null,
+                string? confirmationAbove = null) => new()
+                {
+                    Subject = valid.Subject,
+                    Agent = valid.Agent,
+                    Limits = valid.Limits,
+                    ValidUntil = valid.ValidUntil,
+                    Actions = actions,
+                    Tools = tools,
+                    Audience = audience,
+                    Velocity = velocity,
+                    ConfirmationAbove = confirmationAbove,
+                };
+            async Task<string> Refused(IdentityAgentMandateCreateRequest request)
+                => (await Assert.ThrowsAsync<LunixiConfigurationException>(() => mandates.CreateAsync(request))).Message;
+            IdentityAgentMandateAction Action(string code, IdentityAgentActionLimits? limits = null, IdentityAgentActionAttributes? attributes = null)
+                => new() { Code = code, Limits = limits, Attributes = attributes };
+
+            Assert.Contains("actions must be a list of 1 to 50 entries", await Refused(With(actions: [])));
+            Assert.Contains("actions must be a list of 1 to 50 entries", await Refused(With(actions:
+                Enumerable.Range(0, 51).Select(index => Action("custom:action-" + index)).ToList())));
+            Assert.Contains("actions[0].code has an invalid format", await Refused(With(actions: [Action("Transfer")])));
+            Assert.Contains("actions[1].code is listed twice", await Refused(With(actions: [Action("transfer.fast"), Action("transfer.fast")])));
+            Assert.Contains("actions[0].attributes.nature must be one of", await Refused(With(actions:
+                [Action("custom:x", attributes: new IdentityAgentActionAttributes { Nature = "payment" })])));
+            Assert.Contains("actions[0].attributes.limitForms must be a list of 1 to 4 entries", await Refused(With(actions:
+                [Action("custom:x", attributes: new IdentityAgentActionAttributes { LimitForms = [] })])));
+            Assert.Contains("actions[0].attributes.limitForms[1] must be one of", await Refused(With(actions:
+                [Action("custom:x", attributes: new IdentityAgentActionAttributes { LimitForms = ["amount", "size"] })])));
+            Assert.Contains("actions[0].attributes.risk must be one of", await Refused(With(actions:
+                [Action("custom:x", attributes: new IdentityAgentActionAttributes { Risk = "critical" })])));
+            Assert.Contains("actions[0].limits.perTransactionMax cannot exceed", await Refused(With(actions:
+                [Action("transfer.fast", new IdentityAgentActionLimits { PerTransactionMax = "300", TotalMax = "200" })])));
+            Assert.Contains("actions[0].limits.totalMax must be a canonical string", await Refused(With(actions:
+                [Action("transfer.fast", new IdentityAgentActionLimits { TotalMax = "0" })])));
+            Assert.Contains("actions[0].limits.maxCount", await Refused(With(actions:
+                [Action("transfer.fast", new IdentityAgentActionLimits { MaxCount = 0 })])));
+            Assert.Contains("actions[0].limits.dataScope.lookbackDays must be an integer from 1 to 3660", await Refused(With(actions:
+                [Action("account.balance_read", new IdentityAgentActionLimits { DataScope = new IdentityAgentActionDataScope { LookbackDays = 0 } })])));
+            Assert.Contains("actions[0].limits.dataScope.accountRefs must be a list of 1 to 50 entries", await Refused(With(actions:
+                [Action("account.balance_read", new IdentityAgentActionLimits { DataScope = new IdentityAgentActionDataScope { AccountRefs = [] } })])));
+            Assert.Contains("actions[0].limits.dataScope needs", await Refused(With(actions:
+                [Action("account.balance_read", new IdentityAgentActionLimits { DataScope = new IdentityAgentActionDataScope() })])));
+            Assert.Contains("actions[0].limits.allowList needs", await Refused(With(actions:
+                [Action("transfer.fast", new IdentityAgentActionLimits { AllowList = new IdentityAgentActionAllowList() })])));
+            var spaced = await Refused(With(actions:
+                [Action("transfer.fast", new IdentityAgentActionLimits { AllowList = new IdentityAgentActionAllowList { RecipientRefs = [" payee-secret "] } })]));
+            Assert.Contains("actions[0].limits.allowList.recipientRefs[0]", spaced);
+            Assert.DoesNotContain("payee-secret", spaced);
+            Assert.Contains("tools must be a list of 1 to 50 entries", await Refused(With(tools: [])));
+            Assert.Contains("tools[1] has an invalid format", await Refused(With(tools: ["ok", "bad tool"])));
+            Assert.Contains("audience is longer than 260", await Refused(With(audience: new string('a', 261))));
+            Assert.Contains("velocity must be a list of 1 to 5 entries", await Refused(With(velocity: [])));
+            Assert.Contains("velocity must be a list of 1 to 5 entries", await Refused(With(velocity:
+                Enumerable.Range(0, 6).Select(index => new IdentityAgentMandateVelocity { WindowSeconds = 60 + index, MaxCount = 1 }).ToList())));
+            Assert.Contains("velocity[0].windowSeconds", await Refused(With(velocity: [new IdentityAgentMandateVelocity { WindowSeconds = 59, MaxCount = 1 }])));
+            Assert.Contains("velocity[0].windowSeconds", await Refused(With(velocity: [new IdentityAgentMandateVelocity { WindowSeconds = 2_678_401, MaxCount = 1 }])));
+            Assert.Contains("velocity[0].windowSeconds is required", await Refused(With(velocity: [new IdentityAgentMandateVelocity { MaxCount = 1 }])));
+            Assert.Contains("velocity[0] needs maxAmount or maxCount", await Refused(With(velocity: [new IdentityAgentMandateVelocity { WindowSeconds = 3_600 }])));
+            Assert.Contains("listed twice", await Refused(With(velocity:
+            [
+                new IdentityAgentMandateVelocity { WindowSeconds = 3_600, MaxCount = 1 },
+                new IdentityAgentMandateVelocity { WindowSeconds = 3_600, MaxAmount = "100" },
+            ])));
+            Assert.Contains("velocity[0].maxAmount", await Refused(With(velocity: [new IdentityAgentMandateVelocity { WindowSeconds = 3_600, MaxAmount = "1e3" }])));
+            foreach (var threshold in new[] { "-1", "01", "1.5" })
+                Assert.Contains("confirmationAbove must be a non-negative canonical string", await Refused(With(confirmationAbove: threshold)));
+            Assert.Empty(requests);
         }
     }
 }

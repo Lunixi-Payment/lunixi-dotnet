@@ -5,7 +5,7 @@ namespace Lunixi;
 /// <summary>A validated fraud-evaluation request. The authenticated key determines the tenant.</summary>
 public sealed class FraudEvaluateRequest
 {
-    private static readonly string[] Fields = ["integrationMode", "productContext", "transactionRef", "channel", "surface", "stage", "operationKind", "authModeRequested", "authModeApplied", "subMerchantRef", "subjectType", "subjectId", "paymentRail", "transferDirection", "merchantGroupIds", "paymentId", "payment", "bankTransfer", "cryptoTransfer", "walletOperation", "billPayment", "loanApplication", "payout", "customer", "device", "session", "merchant", "mobileApp", "telemetry", "metadata", "identitySnapshot", "identityAssertion"];
+    private static readonly string[] Fields = ["integrationMode", "productContext", "transactionRef", "channel", "surface", "stage", "operationKind", "authModeRequested", "authModeApplied", "subMerchantRef", "subjectType", "subjectId", "paymentRail", "transferDirection", "merchantGroupIds", "paymentId", "payment", "bankTransfer", "cryptoTransfer", "walletOperation", "billPayment", "loanApplication", "payout", "pointOfSale", "customer", "device", "session", "merchant", "mobileApp", "telemetry", "metadata", "identitySnapshot", "identityAssertion"];
     /// <summary>The immutable validated request body.</summary>
     public JsonElement Payload { get; }
     /// <summary>Validates public evaluation fields; tenant identifiers and unknown fields are rejected.</summary>
@@ -15,13 +15,34 @@ public sealed class FraudEvaluateRequest
         foreach (var name in new[] { "transactionRef", "subjectId" })
             if (Payload.TryGetProperty(name, out var property) && property.ValueKind != JsonValueKind.Null)
                 RequestValidation.RequiredText(Payload, name, 180);
+        if (Payload.TryGetProperty("pointOfSale", out var pointOfSale) && pointOfSale.ValueKind != JsonValueKind.Null)
+            PointOfSale(pointOfSale);
+    }
+
+    // Card-present details: only the key set is checked. A value outside a dictionary is dropped by the service and the
+    // decision still runs; an unknown key fails here, which also keeps raw card data (number, track, PIN, CVV) out of the request.
+    private static void PointOfSale(JsonElement pointOfSale)
+    {
+        Keys(pointOfSale, "pointOfSale", FraudCardPresentValues.PointOfSaleFields);
+        foreach (var (name, allowed) in new[] { ("terminalLocation", FraudCardPresentValues.PointOfSaleLocationFields), ("original", FraudCardPresentValues.PointOfSaleOriginalFields) })
+            if (pointOfSale.TryGetProperty(name, out var nested) && nested.ValueKind != JsonValueKind.Null)
+                Keys(nested, "pointOfSale." + name, allowed);
+    }
+
+    private static void Keys(JsonElement value, string path, IReadOnlyList<string> allowed)
+    {
+        if (value.ValueKind != JsonValueKind.Object) throw new LunixiConfigurationException($"{path} must be an object.");
+        var unknown = value.EnumerateObject().Select(p => p.Name).Where(name => !allowed.Contains(name)).ToList();
+        if (unknown.Count > 0)
+            throw new LunixiConfigurationException(
+                $"Unknown key(s) in {path}: {string.Join(", ", unknown)}. Never send a card number, track data, PIN or CVV; identify the card with payment.cardFingerprint.");
     }
     /// <summary>Returns no customer, device or transaction data.</summary>
     public override string ToString() => "FraudEvaluateRequest { RequestData = [REDACTED] }";
 }
 
-/// <summary>Fraud evaluation, event ingest, persisted decision logs, UK APP reimbursement claims (<see cref="UkClaims"/>) and named
-/// lists (<see cref="NamedLists"/>).</summary>
+/// <summary>Fraud evaluation, event ingest, persisted decision logs, UK APP reimbursement claims (<see cref="UkClaims"/>), named
+/// lists (<see cref="NamedLists"/>) and history import (<see cref="HistoryImports"/>).</summary>
 public sealed class FraudClient
 {
     /// <summary>Most events one <see cref="RecordEventBatchAsync"/> call accepts; the gateway refuses the whole batch above it.</summary>
@@ -33,12 +54,18 @@ public sealed class FraudClient
         this.client = client;
         UkClaims = new FraudUkClaimsClient(client);
         NamedLists = new FraudNamedListsClient(client);
+        HistoryImports = new FraudHistoryImportsClient(client);
     }
     /// <summary>UK APP reimbursement claims: <see cref="FraudUkClaimsClient.OpenAsync"/>.</summary>
     public FraudUkClaimsClient UkClaims { get; }
     /// <summary>Named lists (<c>@list:&lt;slug&gt;</c> in rule values); writes need an actor id.</summary>
     public FraudNamedListsClient NamedLists { get; }
-    /// <summary>Evaluates a public fraud request. A decision is not a payment authorization or capture.</summary>
+    /// <summary>History import: past events, outcome labels, list entries and declared customer profiles, uploaded in batches
+    /// before going live; writes need an actor id.</summary>
+    public FraudHistoryImportsClient HistoryImports { get; }
+    /// <summary>Evaluates a public fraud request. A decision is not a payment authorization or capture. <c>Data.warnings</c>, when
+    /// present, lists request fields that were missing (<c>{ code, field, affects }</c>, see
+    /// <see cref="FraudDecisionWarningValues"/>); warnings are informational and never change the decision.</summary>
     public Task<LunixiResponse> EvaluateAsync(FraudEvaluateRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
