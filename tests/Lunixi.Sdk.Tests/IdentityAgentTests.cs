@@ -57,12 +57,12 @@ public class IdentityAgentTests
         Assert.Equal(Mandates + "/:mandateId/revoke", IdentityRoutes.All["revokeAgentMandate"].Path);
         Assert.Equal(LunixiRoute.KeyNone, IdentityRoutes.All["verifyAgent"].IdempotencyKeyRule);
         Assert.Equal(new[] { "api", "mcp" }, IdentityAgentValues.Surfaces);
-        Assert.Equal(28, IdentityAgentErrorCodes.All.Count);
+        Assert.Equal(49, IdentityAgentErrorCodes.All.Count);
         Assert.Equal("/api/v1/identity/agents/reservations/:reservationId/commit", IdentityRoutes.All["commitAgentReservation"].Path);
         Assert.Equal(new[] { "idempotencyKey" }, IdentityRoutes.All["releaseAgentReservation"].Required);
-        Assert.Equal(70, IdentityAgentValues.Actions.Count);
-        Assert.Equal(13, IdentityAgentValues.ActionFamilies.Count);
-        Assert.Equal(26, IdentityAgentValues.MandateReasonCodes.Count);
+        Assert.Equal(76, IdentityAgentValues.Actions.Count);
+        Assert.Equal(14, IdentityAgentValues.ActionFamilies.Count);
+        Assert.Equal(31, IdentityAgentValues.MandateReasonCodes.Count);
         Assert.Equal(new[] { "reserved", "committed", "released", "expired", "rejected" }, IdentityAgentValues.ReservationStatuses);
         Assert.All(IdentityAgentValues.Actions, code => Assert.Contains(code.Split('.')[0], IdentityAgentValues.ActionFamilies));
         Assert.True(IdentityAgentValues.IsActionCode("custom:gift_card_order"));
@@ -233,7 +233,7 @@ public class IdentityAgentTests
             var mandate = await client.Identity.AgentMandates.CreateAsync(new IdentityAgentMandateCreateRequest
             {
                 Subject = new IdentityAgentMandateSubject { Type = "account", Id = "customer-test-42" },
-                Agent = new IdentityAgentMandateAgent { IssuerId = "agent.example", ActorId = "assistant-01" },
+                Agent = new IdentityAgentMandateAgent { IssuerId = "agent.example" },
                 Limits = new IdentityAgentMandateLimits { PerTransactionMax = "50000", TotalMax = "200000", Currency = "TRY", MaxCount = 10 },
                 Scope = new IdentityAgentMandateScope { ProductContexts = ["direct_api"] },
                 ValidUntil = new DateTimeOffset(2027, 1, 8, 0, 0, 0, TimeSpan.Zero),
@@ -249,6 +249,12 @@ public class IdentityAgentTests
             Assert.Equal("2027-01-08T00:00:00.000Z", body.RootElement.GetProperty("validUntil").GetString());
             Assert.Equal("{\"type\":\"account\",\"id\":\"customer-test-42\"}", body.RootElement.GetProperty("subject").GetRawText());
             Assert.Equal("[\"direct_api\"]", body.RootElement.GetProperty("scope").GetProperty("productContexts").GetRawText());
+            // A mandate is granted to the publisher's agent: only issuerId is sent.
+            Assert.Equal("{\"issuerId\":\"agent.example\"}", body.RootElement.GetProperty("agent").GetRawText());
+            // A mandate created before actors were removed still shows agent.actorId in the view.
+            Assert.Equal("assistant-01", mandate.GetProperty("agent").GetProperty("actorId").GetString());
+            // The request type has no way to name an agent actor (the server refuses agent.actorId).
+            Assert.Null(typeof(IdentityAgentMandateAgent).GetProperty("ActorId"));
         }
     }
 
@@ -321,7 +327,7 @@ public class IdentityAgentTests
                 Agent = valid.Agent,
                 Limits = valid.Limits,
             }));
-            Assert.Contains("limits must be an object", await Refused(new IdentityAgentMandateCreateRequest
+            Assert.Contains("a no-money mandate", await Refused(new IdentityAgentMandateCreateRequest
             {
                 Subject = valid.Subject,
                 Agent = valid.Agent,

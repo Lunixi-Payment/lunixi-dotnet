@@ -96,7 +96,9 @@ public class IdentityAgentConfirmationTests
             Assert.Equal(path, IdentityRoutes.All[name].Path);
         }
         Assert.Contains("confirmation", IdentityRoutes.AgentMandateCreateFields);
-        Assert.Equal(new[] { "amount", "argumentsDigest", "idempotencyKey", "confirmation" }, IdentityRoutes.AgentReservationCommitFields);
+        Assert.Equal(
+            new[] { "amount", "argumentsDigest", "idempotencyKey", "confirmation", "currency", "action", "recipientRef", "agentKeyId" },
+            IdentityRoutes.AgentReservationCommitFields);
         Assert.DoesNotContain("confirmation", IdentityRoutes.All["createAgentMandateConfirmationChallenge"].Optional);
         Assert.Equal(new[] { "allow", "deny", "require_confirmation" }, IdentityAgentValues.RecommendationDecisions);
         Assert.Equal(new[] { "strict", "balanced", "observe" }, IdentityAgentValues.PolicyPresets);
@@ -104,12 +106,12 @@ public class IdentityAgentConfirmationTests
         Assert.Equal(new[] { "active", "revoked" }, IdentityAgentValues.ConfirmationKeyStatuses);
         Assert.Equal(new[] { "sha-256", "sha-512" }, IdentityAgentValues.ContentDigestAlgorithms);
         Assert.Equal(17, IdentityAgentValues.ConfirmationReasonCodes.Count);
-        Assert.Equal(5, IdentityAgentValues.RecommendationReasonCodes.Count);
+        Assert.Equal(9, IdentityAgentValues.RecommendationReasonCodes.Count);
         Assert.Equal(7, IdentityAgentValues.ContentDigestReasonCodes.Count);
         Assert.Contains("confirmation_required", IdentityAgentValues.ReservationOutcomes);
         Assert.Contains("confirmation_invalid", IdentityAgentValues.ReservationOutcomes);
         Assert.Contains("confirmation_required", IdentityAgentValues.MandateReasonCodes);
-        Assert.Equal(28, IdentityAgentErrorCodes.All.Count);
+        Assert.Equal(49, IdentityAgentErrorCodes.All.Count);
     }
 
     [Fact]
@@ -504,7 +506,7 @@ public class IdentityAgentConfirmationTests
         var names = IdentityRoutes.All.Keys.ToList();
         Assert.Equal(names.IndexOf("commitAgentReservation") + 1, names.IndexOf("confirmAgentReservation"));
         Assert.Equal(names.IndexOf("confirmAgentReservation") + 1, names.IndexOf("releaseAgentReservation"));
-        Assert.Equal("confirmed", IdentityAgentValues.ReservationOutcomes[^1]);
+        Assert.Equal("confirmed", IdentityAgentValues.ReservationOutcomes[9]);
 
         var confirmed = Step.Replace("\"outcome\":\"committed\",\"applied\":true", "\"outcome\":\"confirmed\",\"applied\":true")
             .Replace("\"reservationStatus\":\"committed\"", "\"reservationStatus\":\"reserved\"")

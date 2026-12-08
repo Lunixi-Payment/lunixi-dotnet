@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Lunixi.Sdk.Tests;
 
@@ -24,8 +25,33 @@ public class IdentityClientTests
             Assert.Equal("tr_1", analysis.GetProperty("traceId").GetString());
             Assert.Equal(new[] { "/api/v1/identity/live-sessions/analyze-sync", "/api/v1/identity/live-sessions/analyze" }, requests.Select(r => r.PathAndQuery));
             Assert.All(requests, request => Assert.False(request.Signed));
-            Assert.Equal("{\"subjectType\":\"user\",\"subjectId\":\"42\",\"device\":{\"deviceId\":\"fp_1\",\"ipAddress\":\"203.0.113.7\"},\"account\":{\"accountId\":\"42\"}}", requests[0].Body);
-            Assert.Equal("{\"paymentId\":\"pay_1\"}", requests[1].Body);
+            var first = JsonNode.Parse(requests[0].Body!)!.AsObject();
+            Assert.Matches("^[0-9a-f]{32}$", (string)first["requestNonce"]!);
+            first.Remove("requestNonce");
+            Assert.Equal("{\"subjectType\":\"user\",\"subjectId\":\"42\",\"device\":{\"deviceId\":\"fp_1\",\"ipAddress\":\"203.0.113.7\"},\"account\":{\"accountId\":\"42\"}}", first.ToJsonString());
+            var second = JsonNode.Parse(requests[1].Body!)!.AsObject();
+            Assert.NotEqual((string)second["requestNonce"]!, (string)JsonNode.Parse(requests[0].Body!)!["requestNonce"]!);
+            second.Remove("requestNonce");
+            Assert.Equal("{\"paymentId\":\"pay_1\"}", second.ToJsonString());
+        }
+    }
+
+    [Fact]
+    public async Task AnalyzeSendsTheCallersOwnRequestNonceAndRefusesABadOne()
+    {
+        var (client, requests) = RecordingClient.Create(_ => FakeHandler.Json("{\"success\":true,\"data\":{\"traceId\":\"tr_1\"}}"));
+        using (client)
+        {
+            await client.Identity.AnalyzeSyncAsync(new { paymentId = "pay_1", requestNonce = "nonce-fixture-1" });
+            Assert.Equal("nonce-fixture-1", (string)JsonNode.Parse(Assert.Single(requests).Body!)!["requestNonce"]!);
+
+            foreach (var nonce in new object[] { "", "   ", new string('n', 201), 42 })
+            {
+                var refused = await Assert.ThrowsAsync<LunixiConfigurationException>(() =>
+                    client.Identity.AnalyzeSyncAsync(new Dictionary<string, object?> { ["requestNonce"] = nonce }));
+                Assert.Contains("requestNonce must be", refused.Message);
+            }
+            Assert.Single(requests);
         }
     }
 

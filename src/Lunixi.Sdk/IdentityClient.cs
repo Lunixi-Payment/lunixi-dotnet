@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -17,12 +18,18 @@ public static class IdentityRoutes
     private const string Mandates = "/api/v1/identity/agent-mandates";
     private const string ConfirmationKeys = "/api/v1/identity/agent-confirmation-keys";
 
-    /// <summary>Body of <c>analyze</c> / <c>analyzeSync</c>; the nested objects are forwarded as given.</summary>
+    /// <summary>
+    /// Body of <c>analyze</c> / <c>analyzeSync</c>; the nested objects are forwarded as given. <c>requestNonce</c> is the
+    /// replay-protection nonce; the SDK generates one per call when you give none.
+    /// </summary>
     public static IReadOnlyList<string> AnalyzeFields { get; } =
     [
         "subjectType", "subjectId", "productContext", "integrationMode", "customer", "device",
-        "session", "source", "account", "metadata", "paymentId",
+        "session", "source", "account", "metadata", "paymentId", "requestNonce",
     ];
+
+    /// <summary>Longest <c>requestNonce</c> of the analysis the gateway accepts.</summary>
+    public const int RequestNonceMaxLength = 200;
 
     /// <summary>
     /// Body of <c>agents.verify</c>. The idempotency key travels in the body (<c>idempotencyKey</c>), not as an
@@ -31,8 +38,24 @@ public static class IdentityRoutes
     public static IReadOnlyList<string> AgentVerifyFields { get; } =
     [
         "agentProof", "surface", "idempotencyKey", "mandateId", "amount", "currency", "subjectRef", "context", "consume", "reserve",
-        "reserveTtlSeconds", "action", "argumentsDigest",
+        "reserveTtlSeconds", "action", "argumentsDigest", "sessionToken", "include",
     ];
+
+    /// <summary>Body of <c>agents.openSession</c>.</summary>
+    public static IReadOnlyList<string> AgentSessionOpenFields { get; } =
+        ["agentProof", "surface", "mandateId", "subjectRef", "idempotencyKey", "ttlSeconds", "idleTimeoutSeconds", "context"];
+
+    /// <summary><c>context</c> of <c>agents.openSession</c>.</summary>
+    public static IReadOnlyList<string> AgentSessionOpenContextFields { get; } = ["toolName"];
+
+    /// <summary>Body of <c>agents.introspectSession</c>: the token travels in the body, never in the URL.</summary>
+    public static IReadOnlyList<string> AgentSessionIntrospectFields { get; } = ["sessionToken", "agentProof"];
+
+    /// <summary>Body of <c>agents.refreshSession</c> (the session id is in the path).</summary>
+    public static IReadOnlyList<string> AgentSessionRefreshFields { get; } = ["idempotencyKey", "ttlSeconds"];
+
+    /// <summary>Body of <c>agents.endSession</c> (the session id is in the path).</summary>
+    public static IReadOnlyList<string> AgentSessionEndFields { get; } = ["endReason"];
 
     /// <summary>
     /// <c>agentProof.httpSignature</c> of <c>agents.verify</c>: the agent's signature headers and the request components they
@@ -47,7 +70,13 @@ public static class IdentityRoutes
         ["toolName", "productContext", "recipientRef", "accountRef", "lookbackDays", "instrumentRef", "institutionRef"];
 
     /// <summary>Body of <c>agents.commitReservation</c> (the reservation id is in the path).</summary>
-    public static IReadOnlyList<string> AgentReservationCommitFields { get; } = ["amount", "argumentsDigest", "idempotencyKey", "confirmation"];
+    public static IReadOnlyList<string> AgentReservationCommitFields { get; } =
+        ["amount", "argumentsDigest", "idempotencyKey", "confirmation", "currency", "action", "recipientRef", "agentKeyId"];
+
+    /// <summary>
+    /// Body of <c>agents.createReservationConfirmationChallenge</c> (the reservation id is in the path; the body is optional).
+    /// </summary>
+    public static IReadOnlyList<string> AgentReservationChallengeFields { get; } = ["recipientDisplay"];
 
     /// <summary>
     /// Body of <c>agents.confirmReservation</c> (the reservation id is in the path): the passkey assertion and the idempotency
@@ -62,8 +91,83 @@ public static class IdentityRoutes
     public static IReadOnlyList<string> AgentMandateCreateFields { get; } =
     [
         "subject", "agent", "limits", "scope", "validFrom", "validUntil", "actions", "tools", "audience", "velocity", "confirmationAbove",
-        "confirmation",
+        "integrity", "delegation", "confirmation",
     ];
+
+    /// <summary><c>delegation</c> of <c>agentMandates.create</c>.</summary>
+    public static IReadOnlyList<string> AgentMandateDelegationFields { get; } = ["allowed", "maxDepth"];
+
+    /// <summary>
+    /// Body of <c>agentMandates.createDelegation</c> (the parent mandate id is in the path): the create fields without
+    /// <c>confirmation</c>, plus the delegating agent's proof and the idempotency key.
+    /// </summary>
+    public static IReadOnlyList<string> AgentDelegationCreateFields { get; } =
+    [
+        "subject", "agent", "limits", "scope", "validFrom", "validUntil", "actions", "tools", "audience", "velocity", "confirmationAbove",
+        "integrity", "delegation", "agentProof", "idempotencyKey",
+    ];
+
+    /// <summary>Body of <c>agentMandates.revokeAll</c>: exactly one of <c>subjectRef</c> and <c>issuerId</c>.</summary>
+    public static IReadOnlyList<string> AgentRevokeAllFields { get; } = ["subjectRef", "issuerId", "reason"];
+
+    /// <summary>
+    /// Body of <c>agentMandates.search</c>: <c>subjectRef</c> (required; your customer id, sent in the body and never in a URL),
+    /// <c>status</c>, <c>issuerId</c>, <c>limit</c>, <c>cursor</c>.
+    /// </summary>
+    public static IReadOnlyList<string> AgentMandateSearchFields { get; } = ["subjectRef", "status", "issuerId", "limit", "cursor"];
+
+    /// <summary>Body of <c>agents.setEmergencyStop</c>.</summary>
+    public static IReadOnlyList<string> AgentEmergencyStopFields { get; } = ["suspended", "reason"];
+
+    /// <summary>Body of <c>agents.addEndpointDomain</c>.</summary>
+    public static IReadOnlyList<string> AgentEndpointDomainFields { get; } = ["domain"];
+
+    /// <summary><c>limits</c> of <c>agentMandates.create</c>.</summary>
+    public static IReadOnlyList<string> AgentMandateLimitsFields { get; } = ["perTransactionMax", "totalMax", "currency", "maxCount"];
+
+    /// <summary><c>trust</c> of a verify answer with <c>include</c> <c>trust</c>.</summary>
+    public static IReadOnlyList<string> AgentTrustFields { get; } = ["publisher", "session", "bodyBound", "userConfirmed", "history"];
+
+    /// <summary><c>agentHistory</c> of a verify answer with <c>include</c> <c>agentHistory</c>.</summary>
+    public static IReadOnlyList<string> AgentHistoryFields { get; } =
+        ["issuerId", "firstSeenAt", "lastSeenAt", "last24h", "last30d", "windowCapped"];
+
+    /// <summary>The answer of <c>agents.getIssuerHistory</c>.</summary>
+    public static IReadOnlyList<string> AgentIssuerHistoryFields { get; } =
+    [
+        "issuerId", "firstSeenAt", "lastSeenAt", "last24h", "last30d", "windowCapped", "keyId", "mandateRefusals", "invalidConfirmations",
+        "sessionsEnded", "computedAt",
+    ];
+
+    /// <summary>One link (<c>ancestors[]</c>, <c>children[]</c>) of <c>agentMandates.getChain</c>.</summary>
+    public static IReadOnlyList<string> AgentMandateChainLinkFields { get; } =
+        ["id", "depth", "status", "agentIssuerId", "delegatedByIssuerId", "validUntil"];
+
+    /// <summary>The answer of <c>agentMandates.revokeAll</c>.</summary>
+    public static IReadOnlyList<string> AgentRevokeAllResultFields { get; } =
+        ["selector", "mandatesRevoked", "alreadyRevoked", "reservationsReleased", "sessionsEnded", "processed", "hasMore", "batchLimit"];
+
+    /// <summary>One entry (<c>items[]</c>) of <c>agents.listPublisherDirectory</c>.</summary>
+    public static IReadOnlyList<string> AgentPublisherDirectoryEntryFields { get; } =
+        ["directoryId", "displayName", "issuerId", "signatureAgent", "keyDirectoryUrl", "status", "enabled", "issuerStatus", "updatedAt"];
+
+    /// <summary><c>integrity</c> of <c>agentMandates.create</c>.</summary>
+    public static IReadOnlyList<string> AgentMandateIntegrityFields { get; } = ["requireBodyBound"];
+
+    /// <summary>One <c>actions[]</c> entry of <c>agentMandates.create</c>.</summary>
+    public static IReadOnlyList<string> AgentMandateActionFields { get; } =
+        ["code", "attributes", "limits", "requiresConfirmation", "requireBodyBound"];
+
+    /// <summary><c>context</c> of a reservation challenge answer (<c>recipientHash</c> only when the hold has a recipient).</summary>
+    public static IReadOnlyList<string> AgentConfirmationContextFields { get; } =
+    [
+        "typ", "v", "mandateId", "reservationId", "action", "amount", "currency", "recipientHash", "argumentsDigest", "agentIssuerId",
+        "agentKeyId", "expiresAt",
+    ];
+
+    /// <summary><c>statement</c> of a reservation challenge answer (<c>recipient</c> only when you sent one).</summary>
+    public static IReadOnlyList<string> AgentConfirmationStatementFields { get; } =
+        ["action", "amount", "currency", "recipient", "agentPublisher"];
 
     /// <summary>
     /// <c>confirmation</c> of <c>agentMandates.create</c> and <c>agents.commitReservation</c>: the passkey assertion (<c>type</c> is
@@ -97,29 +201,62 @@ public static class IdentityRoutes
             ["verifyAgent"] = LunixiRoute.Post(Agents + "/verify")
                 .WithRequired("agentProof", "surface", "idempotencyKey")
                 .WithOptional("mandateId", "amount", "currency", "subjectRef", "context", "consume", "reserve", "reserveTtlSeconds", "action",
-                    "argumentsDigest"),
+                    "argumentsDigest", "sessionToken", "include"),
             ["commitAgentReservation"] = LunixiRoute.Post(Agents + "/reservations/:reservationId/commit")
                 .WithRequired("idempotencyKey")
-                .WithOptional("amount", "argumentsDigest", "confirmation"),
+                .WithOptional("amount", "argumentsDigest", "confirmation", "currency", "action", "recipientRef", "agentKeyId"),
             ["confirmAgentReservation"] = LunixiRoute.Post(Agents + "/reservations/:reservationId/confirm")
                 .WithRequired("confirmation", "idempotencyKey"),
             ["releaseAgentReservation"] = LunixiRoute.Post(Agents + "/reservations/:reservationId/release")
                 .WithRequired("idempotencyKey"),
             ["createAgentReservationConfirmationChallenge"] =
-                LunixiRoute.Post(Agents + "/reservations/:reservationId/confirmation-challenge"),
+                LunixiRoute.Post(Agents + "/reservations/:reservationId/confirmation-challenge")
+                    .WithOptional("recipientDisplay").WithOptionalBody(),
+            ["getAgentReservationReceipt"] = LunixiRoute.Get(Agents + "/reservations/:reservationId/receipt"),
             ["listAgentVerifications"] = LunixiRoute.Get(Agents + "/verifications")
-                .WithQuery("limit", "cursor", "classification", "mandateId", "action", "recommendation", "createdFrom", "createdTo"),
+                .WithQuery("limit", "cursor", "classification", "mandateId", "action", "recommendation", "sessionId", "createdFrom",
+                    "createdTo"),
             ["getAgentVerification"] = LunixiRoute.Get(Agents + "/verifications/:verificationId"),
             ["getAgentPolicy"] = LunixiRoute.Get(Agents + "/policy"),
+            ["getAgentEmergencyStop"] = LunixiRoute.Get(Agents + "/policy/emergency-stop"),
+            ["setAgentEmergencyStop"] = LunixiRoute.Put(Agents + "/policy/emergency-stop").WithRequired("suspended").WithOptional("reason"),
+            ["getAgentIssuerHistory"] = LunixiRoute.Get(Agents + "/issuers/:issuerId/history").WithQuery("keyId"),
+            ["listAgentEndpointDomains"] = LunixiRoute.Get(Agents + "/endpoint-domains"),
+            ["addAgentEndpointDomain"] = LunixiRoute.Post(Agents + "/endpoint-domains").WithRequired("domain"),
+            ["removeAgentEndpointDomain"] = LunixiRoute.Delete(Agents + "/endpoint-domains/:domainId"),
+            ["listAgentPublisherDirectory"] = LunixiRoute.Get(Agents + "/publisher-directory"),
+            ["enableAgentPublisherDirectoryEntry"] = LunixiRoute.Post(Agents + "/publisher-directory/:directoryId/enable"),
+            ["disableAgentPublisherDirectoryEntry"] = LunixiRoute.Delete(Agents + "/publisher-directory/:directoryId"),
+            ["openAgentSession"] = LunixiRoute.Post(Agents + "/sessions")
+                .WithRequired("agentProof", "surface", "mandateId", "subjectRef", "idempotencyKey")
+                .WithOptional("ttlSeconds", "idleTimeoutSeconds", "context"),
+            ["introspectAgentSession"] = LunixiRoute.Post(Agents + "/sessions/introspect")
+                .WithRequired("sessionToken")
+                .WithOptional("agentProof"),
+            ["refreshAgentSession"] = LunixiRoute.Post(Agents + "/sessions/:sessionId/refresh")
+                .WithRequired("idempotencyKey")
+                .WithOptional("ttlSeconds"),
+            ["endAgentSession"] = LunixiRoute.Post(Agents + "/sessions/:sessionId/end").WithOptional("endReason"),
             ["createAgentMandate"] = LunixiRoute.Post(Mandates)
-                .WithRequired("subject", "agent", "limits", "validUntil")
-                .WithOptional("scope", "validFrom", "actions", "tools", "audience", "velocity", "confirmationAbove", "confirmation"),
+                .WithRequired("subject", "agent", "validUntil")
+                .WithOptional("limits", "scope", "validFrom", "actions", "tools", "audience", "velocity", "confirmationAbove", "integrity",
+                    "delegation", "confirmation"),
             ["createAgentMandateConfirmationChallenge"] = LunixiRoute.Post(Mandates + "/confirmation-challenges")
-                .WithRequired("subject", "agent", "limits", "validUntil")
-                .WithOptional("scope", "validFrom", "actions", "tools", "audience", "velocity", "confirmationAbove"),
+                .WithRequired("subject", "agent", "validUntil")
+                .WithOptional("limits", "scope", "validFrom", "actions", "tools", "audience", "velocity", "confirmationAbove", "integrity",
+                    "delegation"),
+            ["revokeAllAgentMandates"] = LunixiRoute.Post(Mandates + "/revoke-all").WithOptional("subjectRef", "issuerId", "reason"),
+            ["searchAgentMandates"] = LunixiRoute.Post(Mandates + "/search").WithRequired("subjectRef")
+                .WithOptional("status", "issuerId", "limit", "cursor"),
+            ["createAgentMandateDelegation"] = LunixiRoute.Post(Mandates + "/:mandateId/delegations")
+                .WithRequired("subject", "agent", "validUntil", "agentProof", "idempotencyKey")
+                .WithOptional("limits", "scope", "validFrom", "actions", "tools", "audience", "velocity", "confirmationAbove", "integrity",
+                    "delegation"),
+            ["getAgentMandateChain"] = LunixiRoute.Get(Mandates + "/:mandateId/chain"),
             ["getAgentMandate"] = LunixiRoute.Get(Mandates + "/:mandateId"),
-            ["listAgentMandates"] = LunixiRoute.Get(Mandates).WithQuery("limit", "cursor", "status"),
+            ["listAgentMandates"] = LunixiRoute.Get(Mandates).WithQuery("limit", "cursor", "status", "parentMandateId"),
             ["listAgentMandateReservations"] = LunixiRoute.Get(Mandates + "/:mandateId/reservations").WithQuery("limit", "cursor", "status"),
+            ["listAgentMandateSessions"] = LunixiRoute.Get(Mandates + "/:mandateId/sessions").WithQuery("limit", "cursor", "status"),
             ["revokeAgentMandate"] = LunixiRoute.Post(Mandates + "/:mandateId/revoke").WithOptional("reason"),
             ["registerAgentConfirmationKey"] = LunixiRoute.Post(ConfirmationKeys)
                 .WithRequired("subject", "credentialId", "publicKey", "algorithm", "rpId"),
@@ -204,13 +341,18 @@ public sealed class IdentityClient
 
     /// <summary>
     /// Synchronous analysis: <c>{ subjectType?, subjectId?, productContext?, integrationMode?, customer?, device?, session?,
-    /// source?, account?, metadata?, paymentId? }</c>. Returns <c>{ traceId, analysisStatus, riskFlags, reasonCodes,
-    /// identitySnapshot, … }</c>.
+    /// source?, account?, metadata?, paymentId?, requestNonce? }</c>. Returns <c>{ traceId, analysisStatus, riskFlags,
+    /// reasonCodes, identitySnapshot, … }</c>.
+    /// <para>Replay protection: the server refuses a synchronous analysis without <c>requestNonce</c>
+    /// (<c>identity.analysis.nonce_required</c>). Without one the SDK generates a random nonce for the call (32 hex
+    /// characters); every attempt of the call sends the same nonce, so a repeat gets the stored result. Give your own
+    /// (1-200 characters) to repeat a call yourself; a nonce reused with a different body is refused
+    /// (<c>identity.analysis.nonce_reuse</c>).</para>
     /// </summary>
     public Task<JsonElement> AnalyzeSyncAsync(object request, CancellationToken cancellationToken = default)
         => invoker.DataAsync("analyzeSync", body: AnalyzeBody(request), cancellationToken: cancellationToken);
 
-    /// <summary>Queues the analysis and returns the <c>traceId</c> at once; the same body as <see cref="AnalyzeSyncAsync"/>.</summary>
+    /// <summary>Queues the analysis and returns the <c>traceId</c> at once; the same body (<c>requestNonce</c> included) as <see cref="AnalyzeSyncAsync"/>.</summary>
     public Task<JsonElement> AnalyzeAsync(object request, CancellationToken cancellationToken = default)
         => invoker.DataAsync("analyze", body: AnalyzeBody(request), cancellationToken: cancellationToken);
 
@@ -246,6 +388,21 @@ public sealed class IdentityClient
         foreach (var field in NestedObjects) RouteTableInvoker.ObjectField(body, field);
         if (body.ContainsKey("subjectType") != body.ContainsKey("subjectId"))
             throw new LunixiConfigurationException("subjectType and subjectId go together.");
+        body["requestNonce"] = RequestNonce(body["requestNonce"]);
         return body;
+    }
+
+    /// <summary>
+    /// The caller's nonce (checked, never shown in an error) or a new random one. Runs once per call, before the transport,
+    /// so a repeated attempt carries the same nonce and the server answers it idempotently.
+    /// </summary>
+    private static string RequestNonce(JsonNode? value)
+    {
+        if (value is null) return Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        var text = RouteRequest.Text(value);
+        if (string.IsNullOrWhiteSpace(text) || text.Length > IdentityRoutes.RequestNonceMaxLength)
+            throw new LunixiConfigurationException(
+                $"requestNonce must be a non-blank string of at most {IdentityRoutes.RequestNonceMaxLength} characters.");
+        return text;
     }
 }

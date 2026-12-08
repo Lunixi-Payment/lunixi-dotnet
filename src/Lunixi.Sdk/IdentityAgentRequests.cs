@@ -116,6 +116,100 @@ public sealed class IdentityAgentVerifyRequest
     /// <see cref="IdentityAgentsClient.ArgumentsDigest"/>; a hold is bound to it.
     /// </summary>
     public string? ArgumentsDigest { get; init; }
+    /// <summary>
+    /// The agent session token the agent presented (<c>ags_</c> and 43 base64url characters, from
+    /// <see cref="IdentityAgentsClient.OpenSessionAsync"/>). The answer then carries <c>session</c> (<c>status</c>, <c>binding</c>), and
+    /// the mandate is not debited or held when the session is not active (<c>session_not_active</c>) or the agent that signed this call
+    /// did not open it (<c>session_binding_mismatch</c>). A secret: it never appears in an exception message.
+    /// </summary>
+    public string? SessionToken { get; init; }
+    /// <summary>
+    /// Optional answer blocks, values of <see cref="IdentityAgentValues.VerifyIncludeValues"/> (each at most once): <c>trust</c> (the trust
+    /// layers named separately: <c>publisher</c>, <c>session</c>, <c>bodyBound</c>, <c>userConfirmed</c>, <c>history</c>; "verified"
+    /// is not "trusted") and <c>agentHistory</c> (facts about the publisher at your account, not a score). Null or empty sends nothing.
+    /// </summary>
+    public IReadOnlyList<string>? Include { get; init; }
+}
+
+/// <summary>The optional context of <see cref="IdentityAgentsClient.OpenSessionAsync"/>.</summary>
+public sealed class IdentityAgentSessionContext
+{
+    /// <summary>Your MCP tool or API operation name (1-128 of <c>A-Z a-z 0-9 . _ : / -</c>), for example <c>login</c>.</summary>
+    public string? ToolName { get; init; }
+}
+
+/// <summary>
+/// The request of <see cref="IdentityAgentsClient.OpenSessionAsync"/> (<c>POST /api/v1/identity/agents/sessions</c>): the agent logs in
+/// with the user's mandate instead of the user's password.
+/// </summary>
+public sealed class IdentityAgentSessionOpenRequest
+{
+    /// <summary>
+    /// The signature of the agent's login request; null is sent as an empty object (no proof: the session is not opened). A
+    /// replay-protected signature is needed.
+    /// </summary>
+    public IdentityAgentProof? AgentProof { get; init; }
+    /// <summary>Required: one of <see cref="IdentityAgentValues.Surfaces"/> (<c>api</c>, <c>mcp</c>).</summary>
+    public string? Surface { get; init; }
+    /// <summary>Required: the UUID of a mandate created with action catalog version 2 or later that allows <c>auth.login</c>.</summary>
+    public string? MandateId { get; init; }
+    /// <summary>
+    /// Required: your customer id (1-256 characters, no surrounding spaces); it must match the mandate's subject. Stored only as a
+    /// keyed hash.
+    /// </summary>
+    public string? SubjectRef { get; init; }
+    /// <summary>
+    /// Required: 8-128 of <c>A-Z a-z 0-9 . _ : -</c>, sent in the body. The same key returns the same session without the token
+    /// (<c>tokenReturned</c> false, <c>replayed</c> true).
+    /// </summary>
+    public string? IdempotencyKey { get; init; }
+    /// <summary>The life of the session, 60-86400 seconds (the server's default is 900); never past the mandate's <c>validUntil</c>.</summary>
+    public int? TtlSeconds { get; init; }
+    /// <summary>The idle limit, 60-3600 seconds, renewed on every valid use (none by default).</summary>
+    public int? IdleTimeoutSeconds { get; init; }
+    /// <summary>The optional context.</summary>
+    public IdentityAgentSessionContext? Context { get; init; }
+}
+
+/// <summary>
+/// The request of <see cref="IdentityAgentsClient.IntrospectSessionAsync"/>. <see cref="ToString"/> prints no values.
+/// </summary>
+public sealed class IdentityAgentSessionIntrospectRequest
+{
+    /// <summary>Required: the token the agent presented (<c>ags_</c> and 43 base64url characters).</summary>
+    public string? SessionToken { get; init; }
+    /// <summary>The signature of the agent's current call; with it the answer carries <c>session.binding</c>. Null sends nothing.</summary>
+    public IdentityAgentProof? AgentProof { get; init; }
+
+    /// <summary>A description without the token.</summary>
+    public override string ToString() => "IdentityAgentSessionIntrospectRequest { SessionToken = [REDACTED] }";
+}
+
+/// <summary>The request of <see cref="IdentityAgentsClient.RefreshSessionAsync"/>.</summary>
+public sealed class IdentityAgentSessionRefreshRequest
+{
+    /// <summary>Required: 8-128 of <c>A-Z a-z 0-9 . _ : -</c>, sent in the body; the same key returns the first answer.</summary>
+    public string? IdempotencyKey { get; init; }
+    /// <summary>The new life, 60-86400 seconds (null: the life given at opening); never past the mandate's <c>validUntil</c>.</summary>
+    public int? TtlSeconds { get; init; }
+}
+
+/// <summary>The request of <see cref="IdentityAgentsClient.EndSessionAsync"/>; no request (or no reason) sends <c>{}</c> (logout).</summary>
+public sealed class IdentityAgentSessionEndRequest
+{
+    /// <summary>One of <see cref="IdentityAgentValues.SessionRequestedEndReasons"/>; null sends nothing (logout).</summary>
+    public string? EndReason { get; init; }
+}
+
+/// <summary>The filters of <see cref="IdentityAgentMandatesClient.ListSessionsAsync"/>.</summary>
+public sealed class IdentityAgentSessionListFilters
+{
+    /// <summary>Page size, 1-100 (the server's default is 25).</summary>
+    public int? Limit { get; init; }
+    /// <summary>The previous page's <see cref="LunixiPage.NextCursor"/>, sent back unchanged (at most 512 characters).</summary>
+    public string? Cursor { get; init; }
+    /// <summary>One of <see cref="IdentityAgentValues.SessionStatuses"/> (an active session past its expiry reads <c>expired</c>).</summary>
+    public string? Status { get; init; }
 }
 
 /// <summary>The subject of a mandate: only your own customer id (<c>type</c> <c>account</c>).</summary>
@@ -127,23 +221,27 @@ public sealed class IdentityAgentMandateSubject
     public string? Id { get; init; }
 }
 
-/// <summary>The agent a mandate is for.</summary>
+/// <summary>
+/// The agent a mandate is for. A mandate is granted to the publisher's agent (<c>agent.issuerId</c>); an agent actor cannot be named
+/// (the server refuses <c>agent.actorId</c>).
+/// </summary>
 public sealed class IdentityAgentMandateAgent
 {
     /// <summary>Required: the agent issuer id (1-128 of <c>A-Z a-z 0-9 . _ : / @ -</c>).</summary>
     public string? IssuerId { get; init; }
-    /// <summary>The agent actor id (same format), or null for any actor of the issuer.</summary>
-    public string? ActorId { get; init; }
 }
 
-/// <summary>The amount limits of a mandate: positive canonical minor-unit strings, <c>PerTransactionMax</c> ≤ <c>TotalMax</c>.</summary>
+/// <summary>
+/// The amount limits of a mandate: positive canonical minor-unit strings, <c>PerTransactionMax</c> ≤ <c>TotalMax</c>. The three money
+/// fields go together; they may all be left out only when <c>Actions</c> lists catalog codes alone (a no-money mandate).
+/// </summary>
 public sealed class IdentityAgentMandateLimits
 {
-    /// <summary>Required: the most one payment may use (<c>"50000"</c>).</summary>
+    /// <summary>The most one payment may use (<c>"50000"</c>).</summary>
     public string? PerTransactionMax { get; init; }
-    /// <summary>Required: the most all payments may use together (<c>"200000"</c>).</summary>
+    /// <summary>The most all payments may use together (<c>"200000"</c>).</summary>
     public string? TotalMax { get; init; }
-    /// <summary>Required: an ISO 4217 code (<c>TRY</c>).</summary>
+    /// <summary>An ISO 4217 code (<c>TRY</c>).</summary>
     public string? Currency { get; init; }
     /// <summary>The most uses, 1-1,000,000, or null for no count limit.</summary>
     public int? MaxCount { get; init; }
@@ -165,7 +263,11 @@ public sealed class IdentityAgentMandateCreateRequest
     public IdentityAgentMandateSubject? Subject { get; init; }
     /// <summary>Required: the agent.</summary>
     public IdentityAgentMandateAgent? Agent { get; init; }
-    /// <summary>Required: the amount limits.</summary>
+    /// <summary>
+    /// The amount limits. Required unless <see cref="Actions"/> is given and every action moves no amount (data reads, access,
+    /// settings): such a mandate refuses a use with an amount (<c>amount_not_allowed</c>). Leaving them out needs <c>Actions</c> made of
+    /// catalog codes only (no <c>custom:</c>); <c>ConfirmationAbove</c> and <c>Velocity[].MaxAmount</c> are then refused.
+    /// </summary>
     public IdentityAgentMandateLimits? Limits { get; init; }
     /// <summary>The optional scope; an empty scope is sent as <c>{}</c>.</summary>
     public IdentityAgentMandateScope? Scope { get; init; }
@@ -190,11 +292,31 @@ public sealed class IdentityAgentMandateCreateRequest
     /// </summary>
     public string? ConfirmationAbove { get; init; }
     /// <summary>
+    /// The integrity requirement: with <see cref="IdentityAgentMandateIntegrity.RequireBodyBound"/> true, a call whose agent signature
+    /// does not cover the request body is neither debited nor held (reason <c>body_not_bound</c>). Null sends nothing.
+    /// </summary>
+    public IdentityAgentMandateIntegrity? Integrity { get; init; }
+    /// <summary>
+    /// Lets the mandate's agent create delegated mandates (<see cref="IdentityAgentMandatesClient.CreateDelegationAsync"/>); null
+    /// sends nothing (no delegation).
+    /// </summary>
+    public IdentityAgentMandateDelegation? Delegation { get; init; }
+    /// <summary>
     /// The passkey assertion for the challenge of <see cref="IdentityAgentMandatesClient.CreateConfirmationChallengeAsync"/>; not
     /// sent by that call itself. The created mandate then reads <c>userConfirmation</c> <c>{ method: "passkey", confirmed: true,
     /// confirmedAt, credentialIdHash }</c>.
     /// </summary>
     public IdentityAgentConfirmation? Confirmation { get; init; }
+}
+
+/// <summary><c>integrity</c> of a mandate (<see cref="IdentityAgentMandateCreateRequest.Integrity"/>).</summary>
+public sealed class IdentityAgentMandateIntegrity
+{
+    /// <summary>
+    /// Required: when true, the agent's signature must cover the request body; an action's
+    /// <see cref="IdentityAgentMandateAction.RequireBodyBound"/> overrides it.
+    /// </summary>
+    public bool? RequireBodyBound { get; init; }
 }
 
 /// <summary>
@@ -270,6 +392,11 @@ public sealed class IdentityAgentMandateAction
     public IdentityAgentActionLimits? Limits { get; init; }
     /// <summary>Whether evidence for this action carries "user confirmation required"; without it the catalog default applies.</summary>
     public bool? RequiresConfirmation { get; init; }
+    /// <summary>
+    /// Whether, for this action, the agent's signature must cover the request body; overrides
+    /// <see cref="IdentityAgentMandateCreateRequest.Integrity"/>. Null leaves the mandate's value.
+    /// </summary>
+    public bool? RequireBodyBound { get; init; }
 }
 
 /// <summary>The attributes of an action outside the catalog.</summary>
@@ -344,17 +471,42 @@ public sealed class IdentityAgentReservationCommitRequest
     /// <summary>Required: 8-128 of <c>A-Z a-z 0-9 . _ : -</c>, sent in the body; the same key returns the first answer.</summary>
     public string? IdempotencyKey { get; init; }
     /// <summary>
-    /// The passkey assertion for the challenge of <see cref="IdentityAgentsClient.CreateReservationConfirmationChallengeAsync"/>.
+    /// The passkey assertion for the challenge of <see cref="IdentityAgentsClient.CreateReservationConfirmationChallengeAsync(string, IdentityAgentReservationChallengeRequest, CancellationToken)"/>.
     /// When the hold needs the user's confirmation, a commit without it answers <c>outcome</c> <c>confirmation_required</c> and the
     /// hold stays open; an assertion that does not verify answers <c>confirmation_invalid</c> with <c>confirmationReason</c>.
     /// </summary>
     public IdentityAgentConfirmation? Confirmation { get; init; }
+    /// <summary>When given, must equal the hold's currency (ISO 4217, <c>TRY</c>); otherwise <c>currency_mismatch</c>.</summary>
+    public string? Currency { get; init; }
+    /// <summary>When given, must equal the hold's action (<c>transfer.fast</c> or <c>custom:&lt;name&gt;</c>); otherwise <c>action_mismatch</c>.</summary>
+    public string? Action { get; init; }
+    /// <summary>
+    /// When given, your recipient reference (1-256 characters, no surrounding spaces): hashed by the server and compared with the hold's
+    /// recipient, never stored; otherwise <c>recipient_mismatch</c>.
+    /// </summary>
+    public string? RecipientRef { get; init; }
+    /// <summary>
+    /// When given, the <c>keyid</c> of the agent call that runs the tool (1-128 printable ASCII characters, no spaces): it must be the key
+    /// that signed the hold; otherwise <c>agent_key_mismatch</c>.
+    /// </summary>
+    public string? AgentKeyId { get; init; }
+}
+
+/// <summary>The optional request of <see cref="IdentityAgentsClient.CreateReservationConfirmationChallengeAsync(string, IdentityAgentReservationChallengeRequest, CancellationToken)"/>.</summary>
+public sealed class IdentityAgentReservationChallengeRequest
+{
+    /// <summary>
+    /// The recipient as you will show it, masked by you (<c>TR** **** **** **** **** **26</c>): at most 128 characters, not blank, no
+    /// control characters, at most 6 digits. It is sent as given (the server trims it), comes back in <c>statement.recipient</c> and
+    /// is not stored. Null sends no body.
+    /// </summary>
+    public string? RecipientDisplay { get; init; }
 }
 
 /// <summary>The request of <see cref="IdentityAgentsClient.ConfirmReservationAsync"/>: both members are required.</summary>
 public sealed class IdentityAgentReservationConfirmRequest
 {
-    /// <summary>Required: the passkey assertion for the challenge of <see cref="IdentityAgentsClient.CreateReservationConfirmationChallengeAsync"/>.</summary>
+    /// <summary>Required: the passkey assertion for the challenge of <see cref="IdentityAgentsClient.CreateReservationConfirmationChallengeAsync(string, IdentityAgentReservationChallengeRequest, CancellationToken)"/>.</summary>
     public IdentityAgentConfirmation? Confirmation { get; init; }
     /// <summary>Required: 8-128 of <c>A-Z a-z 0-9 . _ : -</c>, sent in the body; the same key returns the first answer.</summary>
     public string? IdempotencyKey { get; init; }
@@ -376,6 +528,92 @@ public sealed class IdentityAgentMandateListFilters
     public string? Cursor { get; init; }
     /// <summary>One of <see cref="IdentityAgentValues.MandateStatuses"/>.</summary>
     public string? Status { get; init; }
+    /// <summary>Only the direct delegated mandates of this mandate (a UUID).</summary>
+    public string? ParentMandateId { get; init; }
+}
+
+/// <summary><c>delegation</c> of a mandate (<see cref="IdentityAgentMandateCreateRequest.Delegation"/>).</summary>
+public sealed class IdentityAgentMandateDelegation
+{
+    /// <summary>Required: whether the mandate's agent may let another publisher's agent act under a narrower delegated mandate.</summary>
+    public bool? Allowed { get; init; }
+    /// <summary>The deepest the chain may grow (the root mandate is depth 0), 1-3; required with <c>Allowed = true</c>, not sent otherwise.</summary>
+    public int? MaxDepth { get; init; }
+}
+
+/// <summary>
+/// The request of <see cref="IdentityAgentMandatesClient.CreateDelegationAsync"/>: the delegated mandate, the delegating agent's
+/// proof and an idempotency key. Constraints the server inherits from the parent (count, lists, tools, actions, windows, confirmation
+/// threshold, body rule) may be left out; the money limits follow the create rule.
+/// </summary>
+public sealed class IdentityAgentMandateDelegationRequest
+{
+    /// <summary>
+    /// Required: the delegated mandate (<c>Agent.IssuerId</c> is the publisher that receives the delegation). Its
+    /// <see cref="IdentityAgentMandateCreateRequest.Confirmation"/> must be null: a delegated mandate takes no passkey confirmation.
+    /// </summary>
+    public IdentityAgentMandateCreateRequest? Mandate { get; init; }
+    /// <summary>
+    /// Required: the HTTP message signature of the delegating agent (the parent mandate's publisher), forwarded as it reached your
+    /// server; verified like <see cref="IdentityAgentsClient.VerifyAsync"/> and replay-protected.
+    /// </summary>
+    public IdentityAgentProof? AgentProof { get; init; }
+    /// <summary>
+    /// Required: 8-128 of <c>A-Z a-z 0-9 . _ : -</c>, sent in the body; the same key with the same request returns the first delegated
+    /// mandate (<c>replayed: true</c>).
+    /// </summary>
+    public string? IdempotencyKey { get; init; }
+}
+
+/// <summary>The request of <see cref="IdentityAgentMandatesClient.RevokeAllAsync"/>: exactly one of <see cref="SubjectRef"/> and <see cref="IssuerId"/>.</summary>
+public sealed class IdentityAgentMandateRevokeAllRequest
+{
+    /// <summary>Your customer id (1-256 characters, no surrounding spaces): every mandate of that customer; never stored raw.</summary>
+    public string? SubjectRef { get; init; }
+    /// <summary>An agent publisher (1-128 of <c>A-Z a-z 0-9 . _ : / @ -</c>): every mandate granted to that publisher's agent.</summary>
+    public string? IssuerId { get; init; }
+    /// <summary>The reason (at most 256 characters), or null.</summary>
+    public string? Reason { get; init; }
+}
+
+/// <summary>
+/// The request of <see cref="IdentityAgentMandatesClient.SearchAsync"/>: the mandates of one customer. The customer id travels in the
+/// request body, never in a URL.
+/// </summary>
+public sealed class IdentityAgentMandateSearchRequest
+{
+    /// <summary>Required: your customer id (1-256 characters, no surrounding spaces); not stored by Lunixi.</summary>
+    public string? SubjectRef { get; init; }
+    /// <summary>One of <see cref="IdentityAgentValues.MandateStatuses"/>, or null.</summary>
+    public string? Status { get; init; }
+    /// <summary>Only the mandates granted to this agent publisher, or null.</summary>
+    public string? IssuerId { get; init; }
+    /// <summary>Page size, 1-100.</summary>
+    public int? Limit { get; init; }
+    /// <summary>The previous page's <see cref="LunixiPage.NextCursor"/>, sent back with the same request (at most 512 characters).</summary>
+    public string? Cursor { get; init; }
+
+    /// <summary>A description without values.</summary>
+    public override string ToString() => "IdentityAgentMandateSearchRequest { … }";
+}
+
+/// <summary>The request of <see cref="IdentityAgentsClient.SetEmergencyStopAsync"/>.</summary>
+public sealed class IdentityAgentEmergencyStopRequest
+{
+    /// <summary>True stops every agent debit, hold, confirmation, commit, session opening and refresh; false resumes them.</summary>
+    public bool Suspended { get; init; }
+    /// <summary>Required when <see cref="Suspended"/> is true (at most 256 characters, not blank); optional otherwise.</summary>
+    public string? Reason { get; init; }
+}
+
+/// <summary>The request of <see cref="IdentityAgentsClient.AddEndpointDomainAsync"/>.</summary>
+public sealed class IdentityAgentEndpointDomainRequest
+{
+    /// <summary>
+    /// Required: the host of your agent endpoint (MCP / API server), with an optional port: <c>mcp.shop.example</c> or
+    /// <c>api.shop.example:8443</c>. No scheme, path, wildcard or IP address. Sent as given; the server stores it lower-cased.
+    /// </summary>
+    public string? Domain { get; init; }
 }
 
 /// <summary>The filters of <see cref="IdentityAgentMandatesClient.ListReservationsAsync"/>.</summary>
@@ -406,6 +644,8 @@ public sealed class IdentityAgentVerificationListFilters
     /// One of <see cref="IdentityAgentValues.RecommendationDecisions"/>; only verifications made after you chose a policy carry one.
     /// </summary>
     public string? Recommendation { get; init; }
+    /// <summary>An agent session UUID: the verification that opened the session and those made with its token.</summary>
+    public string? SessionId { get; init; }
     /// <summary>Created at or after this instant.</summary>
     public DateTimeOffset? CreatedFrom { get; init; }
     /// <summary>Created at or before this instant.</summary>

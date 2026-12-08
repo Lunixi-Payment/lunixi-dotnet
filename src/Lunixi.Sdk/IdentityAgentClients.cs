@@ -63,6 +63,9 @@ public sealed class IdentityAgentsClient
     /// verified confirmation is recorded on the hold), and when they apply <c>confirmationRequired</c> and <c>confirmationReason</c>
     /// (<see cref="IdentityAgentValues.ConfirmationReasonCodes"/>).
     /// With <c>confirmation_required</c> or <c>confirmation_invalid</c> the hold stays open: get a new challenge and commit again.
+    /// <c>Currency</c>, <c>Action</c>, <c>RecipientRef</c> and <c>AgentKeyId</c> are compared with the hold only when given
+    /// (<c>currency_mismatch</c>, <c>action_mismatch</c>, <c>recipient_mismatch</c>, <c>agent_key_mismatch</c>; the hold stays open).
+    /// A committed hold gets a transaction receipt (<see cref="GetReservationReceiptAsync"/>).
     /// A reservation that is not found throws <see cref="LunixiApiException"/> with <see cref="LunixiApiException.StatusCode"/> 404
     /// and code <see cref="IdentityAgentErrorCodes.ReservationNotFound"/>.
     /// </para>
@@ -81,7 +84,7 @@ public sealed class IdentityAgentsClient
     /// Records the user's passkey confirmation of an open hold before your tool runs
     /// (<c>POST /api/v1/identity/agents/reservations/{reservationId}/confirm</c>). Lunixi verifies the assertion and keeps it on the
     /// hold; the hold stays <c>reserved</c>, keeps its expiry and can still be released. A later <see cref="CommitReservationAsync"/>
-    /// then needs no assertion. Get the challenge with <see cref="CreateReservationConfirmationChallengeAsync"/> first.
+    /// then needs no assertion. Get the challenge with <see cref="CreateReservationConfirmationChallengeAsync(string, IdentityAgentReservationChallengeRequest, CancellationToken)"/> first.
     /// <para>
     /// Same answer shape as <see cref="CommitReservationAsync"/>; <c>outcome</c> is <c>confirmed</c>, or why not:
     /// <c>confirmation_invalid</c> (with <c>confirmationReason</c>), <c>reservation_expired</c>, <c>reservation_committed</c>,
@@ -116,22 +119,82 @@ public sealed class IdentityAgentsClient
     }
 
     /// <summary>
+    /// <see cref="CreateReservationConfirmationChallengeAsync(string, IdentityAgentReservationChallengeRequest, CancellationToken)"/>
+    /// without a recipient: the statement then has no <c>recipient</c>.
+    /// </summary>
+    public Task<JsonElement> CreateReservationConfirmationChallengeAsync(string reservationId, CancellationToken cancellationToken = default)
+        => CreateReservationConfirmationChallengeAsync(reservationId, null, cancellationToken);
+
+    /// <summary>
     /// A single-use challenge (5 minutes, never past the hold's expiry) for the user's confirmation of an open hold
-    /// (<c>POST /api/v1/identity/agents/reservations/{reservationId}/confirmation-challenge</c>). Run the passkey prompt on your page
-    /// with <c>challenge</c> (base64url, used as is), then send the assertion as
-    /// <see cref="IdentityAgentReservationCommitRequest.Confirmation"/>. The answer is <c>challengeId</c>, <c>challenge</c>,
-    /// <c>purpose</c> (<c>reservation_commit</c>), <c>expiresAt</c>. A reservation that is not found throws
-    /// <see cref="LunixiApiException"/> with 404 and <see cref="IdentityAgentErrorCodes.ReservationNotFound"/>; one that is no longer
-    /// open, 409 <see cref="IdentityAgentErrorCodes.ReservationNotOpen"/>.
+    /// (<c>POST /api/v1/identity/agents/reservations/{reservationId}/confirmation-challenge</c>). The challenge is derived from the
+    /// transaction: check the answer with <see cref="VerifyConfirmationChallenge"/>, show <c>statement</c> to the user exactly as
+    /// returned, and only then run the passkey prompt on your page with <c>challenge</c> (base64url, used as is). Send the assertion
+    /// to <see cref="ConfirmReservationAsync"/> or as <see cref="IdentityAgentReservationCommitRequest.Confirmation"/>.
+    /// <para>
+    /// The answer is <c>challengeId</c>, <c>challenge</c>, <c>purpose</c> (<c>reservation_commit</c>), <c>expiresAt</c>,
+    /// <c>serverNonce</c> (32 bytes, base64url), <c>contextDigest</c> (lowercase hex SHA-256 of the canonical JSON of <c>context</c>),
+    /// <c>context</c> (<c>typ</c>, <c>v</c>, <c>mandateId</c>, <c>reservationId</c>, <c>action</c>, <c>amount</c>, <c>currency</c>,
+    /// <c>recipientHash</c> when the hold has a recipient, <c>argumentsDigest</c>, <c>agentIssuerId</c>, <c>agentKeyId</c>,
+    /// <c>expiresAt</c>) and <c>statement</c> (<c>action</c>, <c>amount</c>, <c>currency</c>, <c>recipient</c> when you sent one,
+    /// <c>agentPublisher</c>). A reservation that is not found throws <see cref="LunixiApiException"/> with 404 and
+    /// <see cref="IdentityAgentErrorCodes.ReservationNotFound"/>; one that is no longer open, 409
+    /// <see cref="IdentityAgentErrorCodes.ReservationNotOpen"/>.
+    /// </para>
     /// </summary>
     public async Task<JsonElement> CreateReservationConfirmationChallengeAsync(string reservationId,
-        CancellationToken cancellationToken = default)
+        IdentityAgentReservationChallengeRequest? request, CancellationToken cancellationToken = default)
     {
         var ids = RouteTableInvoker.Ids(("reservationId", IdentityAgentBodies.ReservationId(reservationId)));
-        var response = await invoker.SendAsync("createAgentReservationConfirmationChallenge", ids, null, null, null, cancellationToken)
+        var body = IdentityAgentBodies.ReservationChallenge(request);
+        var response = await invoker.SendAsync("createAgentReservationConfirmationChallenge", ids, body, null, null, cancellationToken)
             .ConfigureAwait(false);
         return IdentityAgentBodies.DataOrThrow(response);
     }
+
+    /// <summary>
+    /// The transaction receipt of a committed hold (<c>GET /api/v1/identity/agents/reservations/{reservationId}/receipt</c>):
+    /// <c>reservationId</c>, <c>mandateId</c>, <c>receipt</c> (the agent verification with <c>verificationId</c>, <c>bodyBound</c> and
+    /// the signature digest; the hold; the user's confirmation with the credential hash, challenge, context and statement digests; the
+    /// commit time; null after the customer's data was erased), <c>receiptDigest</c> (SHA-256 of the canonical JSON of
+    /// <c>receipt</c>), <c>signingAlg</c>, <c>verifiable</c>, <c>receiptJws</c> and <c>signingKid</c> (only when <c>verifiable</c>),
+    /// <c>createdAt</c> and <c>subjectErasedAt</c> (only after an erasure). A reservation that is not found throws
+    /// <see cref="LunixiApiException"/> with 404 and <see cref="IdentityAgentErrorCodes.ReservationNotFound"/>; one without a receipt
+    /// (not committed), 404 <see cref="IdentityAgentErrorCodes.ReceiptNotFound"/>.
+    /// </summary>
+    public async Task<JsonElement> GetReservationReceiptAsync(string reservationId, CancellationToken cancellationToken = default)
+    {
+        var ids = RouteTableInvoker.Ids(("reservationId", IdentityAgentBodies.ReservationId(reservationId)));
+        var response = await invoker.SendAsync("getAgentReservationReceipt", ids, null, null, null, cancellationToken)
+            .ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// Whether a reservation challenge (the answer of <see cref="CreateReservationConfirmationChallengeAsync(string, CancellationToken)"/>)
+    /// is consistent: <c>challenge</c> is <c>base64url(SHA-256(serverNonce bytes ‖ contextDigest bytes))</c> of the digest of
+    /// <c>context</c>, and <c>contextDigest</c>, when present, is that digest (the lowercase hex SHA-256 of the canonical JSON of
+    /// <c>context</c>); both compared in constant time. Anything malformed, a context whose <c>typ</c> is not
+    /// <c>agent_confirmation_context</c>, whose <c>v</c> is not 1 or with a member other than <c>v</c> that is not a string or null,
+    /// or an answer without <c>serverNonce</c> / <c>context</c> (a challenge that is not derived) answers false; an answer that is not
+    /// a JSON object throws <see cref="LunixiConfigurationException"/>. It does not check that the context is the transaction you
+    /// expect: compare <c>context</c> with your own record before showing the statement. No request is sent.
+    /// </summary>
+    public static bool VerifyConfirmationChallenge(JsonElement answer) => IdentityAgentConfirmationChallenge.Verify(answer);
+
+    /// <summary>
+    /// <c>contextDigest</c> of a confirmation context: the lowercase hex SHA-256 of its canonical JSON. A value that is not a JSON
+    /// object, or that canonical JSON cannot encode, throws <see cref="LunixiConfigurationException"/>.
+    /// </summary>
+    public static string ConfirmationContextDigest(JsonElement context) => IdentityAgentConfirmationChallenge.ContextDigest(context);
+
+    /// <summary>
+    /// The <c>challenge</c> derived from a server nonce (base64url of 32 bytes) and a context digest (64 lowercase hex):
+    /// <c>base64url(SHA-256(serverNonce bytes ‖ contextDigest bytes))</c> without padding. A malformed input throws
+    /// <see cref="LunixiConfigurationException"/> (the message never carries it).
+    /// </summary>
+    public static string DeriveConfirmationChallenge(string serverNonce, string contextDigest) =>
+        IdentityAgentConfirmationChallenge.Derive(serverNonce, contextDigest);
 
     /// <summary>
     /// The durable record of every agent verification, newest first (keyset). Send <see cref="LunixiPage.NextCursor"/> back
@@ -172,6 +235,189 @@ public sealed class IdentityAgentsClient
     public async Task<JsonElement> GetPolicyAsync(CancellationToken cancellationToken = default)
     {
         var response = await invoker.SendAsync("getAgentPolicy", null, null, null, null, cancellationToken).ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// The agent emergency stop (<c>GET /api/v1/identity/agents/policy/emergency-stop</c>): <c>suspended</c>, <c>version</c>,
+    /// <c>changedBy</c>, <c>changedAt</c>, <c>reason</c> (of the last change; null when never changed) and <c>history</c> (recent
+    /// changes, newest first).
+    /// </summary>
+    public async Task<JsonElement> GetEmergencyStopAsync(CancellationToken cancellationToken = default)
+    {
+        var response = await invoker.SendAsync("getAgentEmergencyStop", null, null, null, null, cancellationToken).ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// Turns the agent emergency stop on or off (<c>PUT /api/v1/identity/agents/policy/emergency-stop</c>). While it is on, no agent
+    /// debit, hold, confirmation, commit, session opening or session refresh happens (reason <c>agent_operations_suspended</c>);
+    /// <see cref="VerifyAsync"/> still returns evidence and, with an agent policy, recommends <c>deny</c>. Ending sessions, revoking
+    /// mandates and releasing holds keep working. A reason is required when turning it on. Setting the current state again changes
+    /// nothing (<c>changed</c> false). The answer is <c>changed</c> and the stop as <see cref="GetEmergencyStopAsync"/> returns it.
+    /// </summary>
+    public async Task<JsonElement> SetEmergencyStopAsync(IdentityAgentEmergencyStopRequest request, CancellationToken cancellationToken = default)
+    {
+        var body = IdentityAgentBodies.EmergencyStop(request);
+        var response = await invoker.SendAsync("setAgentEmergencyStop", null, body, null, null, cancellationToken).ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// Facts about one agent publisher registered for your account (<c>GET /api/v1/identity/agents/issuers/{issuerId}/history</c>;
+    /// the issuer id is percent-encoded): <c>issuerId</c>, <c>keyId</c>, <c>firstSeenAt</c>, <c>lastSeenAt</c>, <c>last24h</c> and
+    /// <c>last30d</c> (<c>verifications</c>, <c>failedProofs</c>), <c>windowCapped</c>, <c>mandateRefusals</c> and <c>sessionsEnded</c>
+    /// (counts by reason per window), <c>invalidConfirmations</c>, <c>computedAt</c>. Facts, not a score. <paramref name="keyId"/>
+    /// limits them to one signing key. A publisher that is not registered throws <see cref="LunixiApiException"/> with 404 and
+    /// <see cref="IdentityAgentErrorCodes.HistoryIssuerNotFound"/>.
+    /// </summary>
+    public async Task<JsonElement> GetIssuerHistoryAsync(string issuerId, string? keyId = null, CancellationToken cancellationToken = default)
+    {
+        var ids = RouteTableInvoker.Ids(("issuerId", IdentityAgentBodies.IssuerId(issuerId)));
+        var query = IdentityAgentBodies.IssuerHistoryQuery(keyId);
+        var response = await invoker.SendAsync("getAgentIssuerHistory", ids, null, query, null, cancellationToken).ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// Your agent endpoint domains (<c>GET /api/v1/identity/agents/endpoint-domains</c>): <c>items</c> (<c>id</c>, <c>domain</c>,
+    /// <c>createdBy</c>, <c>createdAt</c>) and <c>maxItems</c>. A verify signature whose <c>@authority</c> is one of them, or one of
+    /// the origins of your identity publishable keys, is accepted. Passkey origins are not affected.
+    /// </summary>
+    public async Task<JsonElement> ListEndpointDomainsAsync(CancellationToken cancellationToken = default)
+    {
+        var response = await invoker.SendAsync("listAgentEndpointDomains", null, null, null, null, cancellationToken).ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// Adds an agent endpoint domain (<c>POST /api/v1/identity/agents/endpoint-domains</c>). A domain the server would refuse throws
+    /// <see cref="LunixiConfigurationException"/> before sending. Adding a registered domain again changes nothing (<c>added</c>
+    /// false). At most <see cref="IdentityAgentValues.EndpointDomainMax"/> per account; one more throws with 409 and
+    /// <see cref="IdentityAgentErrorCodes.EndpointDomainLimitReached"/>. The answer is <c>added</c> and <c>domain</c>.
+    /// </summary>
+    public async Task<JsonElement> AddEndpointDomainAsync(IdentityAgentEndpointDomainRequest request, CancellationToken cancellationToken = default)
+    {
+        var body = IdentityAgentBodies.EndpointDomain(request);
+        var response = await invoker.SendAsync("addAgentEndpointDomain", null, body, null, null, cancellationToken).ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// Removes an agent endpoint domain by its <c>id</c> (<c>DELETE /api/v1/identity/agents/endpoint-domains/{domainId}</c>); it
+    /// takes effect for the next verification. The answer is <c>removed</c> and <c>domain</c>. Not found throws with 404 and
+    /// <see cref="IdentityAgentErrorCodes.EndpointDomainNotFound"/>.
+    /// </summary>
+    public async Task<JsonElement> RemoveEndpointDomainAsync(string domainId, CancellationToken cancellationToken = default)
+    {
+        var ids = RouteTableInvoker.Ids(("domainId", IdentityAgentBodies.Uuid(domainId, "domainId")));
+        var response = await invoker.SendAsync("removeAgentEndpointDomain", ids, null, null, null, cancellationToken).ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// The shared agent publisher directory curated by Lunixi (<c>GET /api/v1/identity/agents/publisher-directory</c>): <c>items</c>
+    /// (<c>directoryId</c>, <c>displayName</c>, <c>issuerId</c>, <c>signatureAgent</c>, <c>keyDirectoryUrl</c>, <c>status</c>,
+    /// <c>enabled</c>, <c>issuerStatus</c>, <c>updatedAt</c>). A suspended entry makes the publisher inactive for every account
+    /// that enabled it.
+    /// </summary>
+    public async Task<JsonElement> ListPublisherDirectoryAsync(CancellationToken cancellationToken = default)
+    {
+        var response = await invoker.SendAsync("listAgentPublisherDirectory", null, null, null, null, cancellationToken).ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// Registers a directory publisher for your account without manual setup
+    /// (<c>POST /api/v1/identity/agents/publisher-directory/{directoryId}/enable</c>); idempotent (<c>changed</c> false when already
+    /// enabled). The answer is <c>changed</c> and <c>entry</c>. Unknown: 404 <see cref="IdentityAgentErrorCodes.PublisherDirectoryNotFound"/>;
+    /// suspended: 409 <see cref="IdentityAgentErrorCodes.PublisherDirectoryEntrySuspended"/>; registered by hand: 409
+    /// <see cref="IdentityAgentErrorCodes.PublisherDirectoryIssuerConflict"/>.
+    /// </summary>
+    public async Task<JsonElement> EnablePublisherDirectoryEntryAsync(string directoryId, CancellationToken cancellationToken = default)
+    {
+        var ids = RouteTableInvoker.Ids(("directoryId", IdentityAgentBodies.DirectoryId(directoryId)));
+        var response = await invoker.SendAsync("enableAgentPublisherDirectoryEntry", ids, null, null, null, cancellationToken)
+            .ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// Makes a directory publisher inactive for your account (<c>DELETE /api/v1/identity/agents/publisher-directory/{directoryId}</c>).
+    /// The answer is <c>changed</c> and <c>directoryId</c>. An entry that is not enabled for your account throws with 404 and
+    /// <see cref="IdentityAgentErrorCodes.PublisherDirectoryNotEnabled"/>.
+    /// </summary>
+    public async Task<JsonElement> DisablePublisherDirectoryEntryAsync(string directoryId, CancellationToken cancellationToken = default)
+    {
+        var ids = RouteTableInvoker.Ids(("directoryId", IdentityAgentBodies.DirectoryId(directoryId)));
+        var response = await invoker.SendAsync("disableAgentPublisherDirectoryEntry", ids, null, null, null, cancellationToken)
+            .ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// Opens an agent session (<c>POST /api/v1/identity/agents/sessions</c>): the agent logs in with the user's mandate instead of the
+    /// user's password. The proof is verified as in <see cref="VerifyAsync"/>, the mandate must allow <c>auth.login</c> (a mandate
+    /// created before action catalog version 2 cannot open sessions) and one login is debited; the session is bound to the mandate,
+    /// the customer and the agent (publisher and signing key).
+    /// <para>
+    /// The answer is the evidence of <see cref="VerifyAsync"/> plus <c>session</c>: <c>{ opened: true, id, mandateId, token,
+    /// tokenReturned, expiresAt, idleExpiresAt }</c> or <c>{ opened: false, reason }</c>. Gate on <c>session.opened</c>, not on the HTTP
+    /// status. The token is returned once: keep it on your server (never in a URL or a log); a replay with the same idempotency key
+    /// returns the same session id without <c>token</c> (<c>tokenReturned</c> false, top-level <c>replayed</c> true). At most 10 open
+    /// sessions per mandate (<c>session_limit</c>). Evidence only: whether to let the agent in is your decision.
+    /// </para>
+    /// </summary>
+    public async Task<JsonElement> OpenSessionAsync(IdentityAgentSessionOpenRequest request, CancellationToken cancellationToken = default)
+    {
+        var body = IdentityAgentBodies.OpenSession(request);
+        var response = await invoker.SendAsync("openAgentSession", null, body, null, null, cancellationToken).ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// Whether a session token is still valid and, with the signature of the agent's current call, whether that agent opened it
+    /// (<c>POST /api/v1/identity/agents/sessions/introspect</c>). The answer is <c>session</c> (<c>status</c>:
+    /// <see cref="IdentityAgentValues.SessionLookupStatuses"/>; <c>id</c>, <c>mandateId</c>, <c>expiresAt</c>, <c>idleExpiresAt</c>,
+    /// <c>endReason</c>, and <c>binding</c> (<see cref="IdentityAgentValues.SessionBindings"/>) only with a proof), <c>recommendation</c>
+    /// when you chose a policy, and <c>checkedAt</c>. Allow the call only for <c>active</c> (and <c>matched</c> when you sent a proof).
+    /// An unknown token and another merchant's token both answer <c>not_found</c>. An active session's idle timeout is renewed; an ended
+    /// or expired one is never revived. The token travels in the body and never appears in an exception.
+    /// </summary>
+    public async Task<JsonElement> IntrospectSessionAsync(IdentityAgentSessionIntrospectRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var body = IdentityAgentBodies.IntrospectSession(request);
+        var response = await invoker.SendAsync("introspectAgentSession", null, body, null, null, cancellationToken).ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// Extends an active session within the mandate's validity (<c>POST /api/v1/identity/agents/sessions/{sessionId}/refresh</c>); the
+    /// token does not change. The mandate must allow <c>auth.token_refresh</c> (one use is debited). The answer is <c>refreshed</c>,
+    /// <c>replayed</c>, <c>reason</c> when not refreshed (<c>session_not_active</c> or a mandate reason) and <c>session</c> (the session
+    /// view, never the token). A session that is not found throws <see cref="LunixiApiException"/> with 404.
+    /// </summary>
+    public async Task<JsonElement> RefreshSessionAsync(string sessionId, IdentityAgentSessionRefreshRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var ids = RouteTableInvoker.Ids(("sessionId", IdentityAgentBodies.Uuid(sessionId, "sessionId")));
+        var body = IdentityAgentBodies.RefreshSession(request);
+        var response = await invoker.SendAsync("refreshAgentSession", ids, body, null, null, cancellationToken).ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// Ends a session at once (<c>POST /api/v1/identity/agents/sessions/{sessionId}/end</c>). Idempotent: an already ended or expired
+    /// session answers <c>ended</c> false. The answer is <c>ended</c> and <c>session</c>. No request (or no reason) sends <c>{}</c>
+    /// (logout). A session that is not found throws <see cref="LunixiApiException"/> with 404.
+    /// </summary>
+    public async Task<JsonElement> EndSessionAsync(string sessionId, IdentityAgentSessionEndRequest? request = null,
+        CancellationToken cancellationToken = default)
+    {
+        var ids = RouteTableInvoker.Ids(("sessionId", IdentityAgentBodies.Uuid(sessionId, "sessionId")));
+        var body = IdentityAgentBodies.EndSession(request);
+        var response = await invoker.SendAsync("endAgentSession", ids, body, null, null, cancellationToken).ConfigureAwait(false);
         return IdentityAgentBodies.DataOrThrow(response);
     }
 
@@ -219,8 +465,19 @@ public sealed class IdentityAgentsClient
 /// <para>
 /// Every mandate carries <c>userConfirmation</c> (<c>method</c> <c>none</c> or <c>passkey</c>, <c>confirmed</c>, and when confirmed
 /// <c>confirmedAt</c> and <c>credentialIdHash</c>). After the customer's data is erased, <c>subject.hash</c> is null,
-/// <c>subjectErasedAt</c> is set and the mandate is revoked. A mandate limited to one agent actor (<c>agent.actorId</c>) refuses a
-/// call that does not present that actor (<c>agent_mismatch</c>).
+/// <c>subjectErasedAt</c> is set and the mandate is revoked.
+/// </para>
+/// <para>
+/// A mandate is granted to the publisher's agent (<c>agent.issuerId</c>); <see cref="CreateAsync"/> takes no agent actor.
+/// <c>agent.actorId</c> may be present in the view of mandates created before this change; such a mandate refuses a call that does
+/// not present that actor (<c>agent_mismatch</c>).
+/// </para>
+/// <para>
+/// A mandate created with <see cref="IdentityAgentMandateCreateRequest.Delegation"/> lets its agent create delegated mandates
+/// (<see cref="CreateDelegationAsync"/>); a mandate view then carries <c>delegation</c>, and a delegated mandate <c>parentMandateId</c>,
+/// <c>rootMandateId</c>, <c>depth</c> and <c>delegatedByIssuerId</c>. A mandate whose actions all move no amount may be created without
+/// limits; its view has <c>limits.perTransactionMax</c>, <c>totalMax</c> and <c>currency</c> null, and it refuses a use with an amount
+/// (<c>amount_not_allowed</c>).
 /// </para>
 /// </summary>
 public sealed class IdentityAgentMandatesClient
@@ -292,7 +549,89 @@ public sealed class IdentityAgentMandatesClient
         return new LunixiPage(response);
     }
 
-    /// <summary>Revokes a mandate; revoking a revoked mandate returns it unchanged. <paramref name="reason"/>: at most 256 characters.</summary>
+    /// <summary>
+    /// The agent sessions of a mandate, newest first (keyset): <c>id</c>, <c>mandateId</c>, <c>status</c>
+    /// (<see cref="IdentityAgentValues.SessionStatuses"/>), <c>endReason</c>, <c>agent</c> (<c>issuerId</c>, <c>keyId</c>),
+    /// <c>createdAt</c>, <c>expiresAt</c>, <c>idleExpiresAt</c>, <c>lastSeenAt</c>, <c>endedAt</c>, <c>endedBy</c>,
+    /// <c>verificationId</c>, <c>subjectErased</c>; never the token. A mandate that is not found throws with 404 and
+    /// <see cref="IdentityAgentErrorCodes.MandateNotFound"/>.
+    /// </summary>
+    public async Task<LunixiPage> ListSessionsAsync(string mandateId, IdentityAgentSessionListFilters? filters = null,
+        CancellationToken cancellationToken = default)
+    {
+        var ids = RouteTableInvoker.Ids(("mandateId", IdentityAgentBodies.MandateId(mandateId)));
+        var query = IdentityAgentBodies.SessionListQuery(filters);
+        var response = await invoker.SendAsync("listAgentMandateSessions", ids, null, query, null, cancellationToken)
+            .ConfigureAwait(false);
+        IdentityAgentBodies.RejectFailure(response);
+        return new LunixiPage(response);
+    }
+
+    /// <summary>
+    /// Every mandate one customer granted (delegated mandates of the same customer included), newest first, in the same page shape as
+    /// <see cref="ListAsync"/> (<c>POST /api/v1/identity/agent-mandates/search</c>). The customer id travels in the body, never in a URL,
+    /// and is not stored by Lunixi; a refusal before sending never contains it. Mandates of an erased customer are not matched. For the
+    /// next page send the same request with <see cref="LunixiPage.NextCursor"/> as <see cref="IdentityAgentMandateSearchRequest.Cursor"/>.
+    /// </summary>
+    public async Task<LunixiPage> SearchAsync(IdentityAgentMandateSearchRequest request, CancellationToken cancellationToken = default)
+    {
+        var body = IdentityAgentBodies.MandateSearch(request);
+        var response = await invoker.SendAsync("searchAgentMandates", null, body, null, null, cancellationToken).ConfigureAwait(false);
+        IdentityAgentBodies.RejectFailure(response);
+        return new LunixiPage(response);
+    }
+
+    /// <summary>
+    /// Revokes every mandate of one customer (<c>SubjectRef</c>) or of one agent publisher (<c>IssuerId</c>)
+    /// (<c>POST /api/v1/identity/agent-mandates/revoke-all</c>). Each mandate is revoked like <see cref="RevokeAsync"/>: its open
+    /// holds are released (<c>releaseReason</c> <c>mandate_revoked</c>), its agent sessions end and its delegated mandates are revoked
+    /// too. At most <see cref="IdentityAgentValues.RevokeAllBatchLimit"/> mandates per call: send the same request again while
+    /// <c>hasMore</c> is true. The answer is <c>selector</c>, <c>mandatesRevoked</c>, <c>alreadyRevoked</c>,
+    /// <c>reservationsReleased</c>, <c>sessionsEnded</c>, <c>processed</c>, <c>hasMore</c>, <c>batchLimit</c>. Idempotent.
+    /// </summary>
+    public async Task<JsonElement> RevokeAllAsync(IdentityAgentMandateRevokeAllRequest request, CancellationToken cancellationToken = default)
+    {
+        var body = IdentityAgentBodies.RevokeAll(request);
+        var response = await invoker.SendAsync("revokeAllAgentMandates", null, body, null, null, cancellationToken).ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// Creates a delegated mandate under <paramref name="mandateId"/>
+    /// (<c>POST /api/v1/identity/agent-mandates/{mandateId}/delegations</c>): the agent holding the parent mandate lets another
+    /// publisher's agent act under a narrower mandate. The parent must allow delegation; the child must fit inside it (same customer
+    /// and currency, scope a subset, limits and validity within the parent's, depth at most <c>delegation.maxDepth</c>); constraints
+    /// left out are inherited. Every use of the child also counts against every ancestor. The answer is the delegated mandate with
+    /// <c>replayed</c>. A refusal throws <see cref="LunixiApiException"/> with 400 and
+    /// <see cref="IdentityAgentErrorCodes.MandateDelegationRefused"/> (<c>details.field</c>, <c>details.reason</c>:
+    /// <see cref="IdentityAgentValues.DelegationRefusalReasons"/>).
+    /// </summary>
+    public async Task<JsonElement> CreateDelegationAsync(string mandateId, IdentityAgentMandateDelegationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var ids = RouteTableInvoker.Ids(("mandateId", IdentityAgentBodies.MandateId(mandateId)));
+        var body = IdentityAgentBodies.Delegation(request);
+        var response = await invoker.SendAsync("createAgentMandateDelegation", ids, body, null, null, cancellationToken)
+            .ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// The delegation chain of a mandate (<c>GET /api/v1/identity/agent-mandates/{mandateId}/chain</c>): <c>mandateId</c>,
+    /// <c>depth</c>, <c>ancestors</c> (root first) and <c>children</c> (each <c>id</c>, <c>depth</c>, <c>status</c>,
+    /// <c>agentIssuerId</c>, <c>delegatedByIssuerId</c>, <c>validUntil</c>), <c>childrenHasMore</c>.
+    /// </summary>
+    public async Task<JsonElement> GetChainAsync(string mandateId, CancellationToken cancellationToken = default)
+    {
+        var ids = RouteTableInvoker.Ids(("mandateId", IdentityAgentBodies.MandateId(mandateId)));
+        var response = await invoker.SendAsync("getAgentMandateChain", ids, null, null, null, cancellationToken).ConfigureAwait(false);
+        return IdentityAgentBodies.DataOrThrow(response);
+    }
+
+    /// <summary>
+    /// Revokes a mandate; revoking a revoked mandate returns it unchanged. Its open holds are released, its agent sessions end and its
+    /// delegated mandates are revoked too. <paramref name="reason"/>: at most 256 characters.
+    /// </summary>
     public async Task<JsonElement> RevokeAsync(string mandateId, string? reason = null, CancellationToken cancellationToken = default)
     {
         var ids = RouteTableInvoker.Ids(("mandateId", IdentityAgentBodies.MandateId(mandateId)));
@@ -308,7 +647,7 @@ public sealed class IdentityAgentMandatesClient
 /// <para>
 /// The user creates a passkey on your domain (the registration ceremony runs on your page); you register its public key here.
 /// Afterwards the user's confirmation of an agent mandate (<see cref="IdentityAgentMandatesClient.CreateConfirmationChallengeAsync"/>)
-/// or of a held amount (<see cref="IdentityAgentsClient.CreateReservationConfirmationChallengeAsync"/>) is verified against it. A key
+/// or of a held amount (<see cref="IdentityAgentsClient.CreateReservationConfirmationChallengeAsync(string, IdentityAgentReservationChallengeRequest, CancellationToken)"/>) is verified against it. A key
 /// is returned as <c>id</c>, <c>status</c>, <c>subject</c> (<c>type</c>, <c>hash</c>), <c>credentialIdHash</c>, <c>algorithm</c>,
 /// <c>rpId</c>, <c>createdBy</c>, <c>createdAt</c>, <c>lastUsedAt</c>, <c>revokedAt</c>; neither the public key nor the raw
 /// credential id is returned. After the customer's data is erased, <c>subject.hash</c> and <c>credentialIdHash</c> are null and the
@@ -397,6 +736,12 @@ internal static class IdentityAgentBodies
     private const int MaxJwkAlg = 16;
     private const int MaxJwkKid = 128;
     private const int MaxRpId = 253;
+    private const int MinSessionTtl = 60;
+    private const int MaxSessionTtl = 86_400;
+    private const int MinSessionIdle = 60;
+    private const int MaxSessionIdle = 3_600;
+    private const int MaxRecipientDisplay = 128;
+    private const int MaxRecipientDisplayDigits = 6;
     private static readonly string[] JwkKeyTypes = ["EC", "RSA", "OKP"];
     private static readonly string[] JwkCurves = ["P-256", "Ed25519"];
     private static readonly string[] JwkUses = ["sig"];
@@ -416,7 +761,20 @@ internal static class IdentityAgentBodies
     private static readonly Regex BodyDigestPattern = new(@"\A(?:sha-256|sha-512)=:[A-Za-z0-9+/]+={0,2}:\z", RegexOptions.CultureInvariant);
     private static readonly Regex Base64Url = new(@"\A[A-Za-z0-9_-]+\z", RegexOptions.CultureInvariant);
     private static readonly Regex VerificationIdPattern = new(@"\Aagv_[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
+    // An agent session token: "ags_" and base64url of 32 bytes.
+    private static readonly Regex SessionTokenPattern = new(@"\Aags_[A-Za-z0-9_-]{43}\z", RegexOptions.CultureInvariant);
+    /// <summary>An agent signing key id (<c>keyid</c>): 1-128 printable ASCII characters without spaces.</summary>
+    private static readonly Regex AgentKeyIdPattern = new(@"\A[\x21-\x7e]{1,128}\z", RegexOptions.CultureInvariant);
     private static readonly Regex NonNegativeMinor = new(@"\A(?:0|[1-9][0-9]*)\z", RegexOptions.CultureInvariant);
+    // A shared publisher directory entry id.
+    private static readonly Regex DirectoryIdPattern = new(@"\A[a-z0-9][a-z0-9._-]{0,63}\z", RegexOptions.CultureInvariant);
+    // Agent endpoint domain parts (the server's parseAgentEndpointDomain).
+    private static readonly Regex PortPattern = new(@"\A[0-9]{1,5}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex DigitsPattern = new(@"\A[0-9]+\z", RegexOptions.CultureInvariant);
+    private static readonly Regex DomainLabelPattern = new(@"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z", RegexOptions.CultureInvariant);
+    private static readonly Regex Ipv4Pattern = new(
+        @"\A(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\z",
+        RegexOptions.CultureInvariant);
     private static readonly Regex UuidPattern = new(@"\A[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
@@ -606,47 +964,175 @@ internal static class IdentityAgentBodies
         }
         if (action is not null) body["action"] = action;
         if (Text(request.ArgumentsDigest, "argumentsDigest", Digest) is { } digest) body["argumentsDigest"] = digest;
+        if (Text(request.SessionToken, "sessionToken", SessionTokenPattern) is { } token) body["sessionToken"] = token;
+        if (request.Include is { Count: > 0 } include)
+        {
+            var allowed = IdentityAgentValues.VerifyIncludeValues;
+            if (include.Count > allowed.Count) throw Fail($"include must be a list of at most {allowed.Count} entries.");
+            var list = new JsonArray();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var index = 0; index < include.Count; index++)
+            {
+                var value = OneOf(include[index], $"include[{index}]", allowed);
+                if (!seen.Add(value)) throw Fail($"include[{index}] is listed twice.");
+                list.Add(value);
+            }
+            body["include"] = list;
+        }
         return body;
     }
 
     /// <summary>
+    /// Body of <c>POST /api/v1/identity/agents/sessions</c>: <c>surface</c>, <c>mandateId</c>, <c>subjectRef</c> and
+    /// <c>idempotencyKey</c> are required.
+    /// </summary>
+    internal static JsonObject OpenSession(IdentityAgentSessionOpenRequest? request)
+    {
+        if (request is null) throw Fail("agents.openSession request must be an object.");
+        var body = new JsonObject
+        {
+            ["agentProof"] = AgentProof(request.AgentProof),
+            ["surface"] = OneOf(request.Surface, "surface", IdentityAgentValues.Surfaces),
+            ["mandateId"] = MandateId(request.MandateId),
+            ["subjectRef"] = Text(request.SubjectRef, "subjectRef", Reference, MaxReference, required: true),
+            ["idempotencyKey"] = Text(request.IdempotencyKey, "idempotencyKey", IdempotencyKey, required: true),
+        };
+        if (request.TtlSeconds is { } ttl) body["ttlSeconds"] = Within(ttl, "ttlSeconds", MinSessionTtl, MaxSessionTtl);
+        if (request.IdleTimeoutSeconds is { } idle) body["idleTimeoutSeconds"] = Within(idle, "idleTimeoutSeconds", MinSessionIdle, MaxSessionIdle);
+        if (Text(request.Context?.ToolName, "context.toolName", ToolName) is { } toolName) body["context"] = new JsonObject { ["toolName"] = toolName };
+        return body;
+    }
+
+    /// <summary>
+    /// Body of <c>POST /api/v1/identity/agents/sessions/introspect</c>: <c>{ sessionToken, agentProof? }</c>. The proof is sent only
+    /// when given (with it the answer carries <c>session.binding</c>).
+    /// </summary>
+    internal static JsonObject IntrospectSession(IdentityAgentSessionIntrospectRequest? request)
+    {
+        if (request is null) throw Fail("agents.introspectSession request must be an object.");
+        var body = new JsonObject { ["sessionToken"] = Text(request.SessionToken, "sessionToken", SessionTokenPattern, required: true) };
+        if (request.AgentProof is { } proof) body["agentProof"] = AgentProof(proof);
+        return body;
+    }
+
+    /// <summary>Body of <c>POST /api/v1/identity/agents/sessions/{sessionId}/refresh</c>: <c>{ idempotencyKey, ttlSeconds? }</c>.</summary>
+    internal static JsonObject RefreshSession(IdentityAgentSessionRefreshRequest? request)
+    {
+        if (request is null) throw Fail("agents.refreshSession request must be an object.");
+        var body = new JsonObject { ["idempotencyKey"] = Text(request.IdempotencyKey, "idempotencyKey", IdempotencyKey, required: true) };
+        if (request.TtlSeconds is { } ttl) body["ttlSeconds"] = Within(ttl, "ttlSeconds", MinSessionTtl, MaxSessionTtl);
+        return body;
+    }
+
+    /// <summary>Body of <c>POST /api/v1/identity/agents/sessions/{sessionId}/end</c>: <c>{ endReason? }</c>.</summary>
+    internal static JsonObject EndSession(IdentityAgentSessionEndRequest? request)
+    {
+        var body = new JsonObject();
+        if (!string.IsNullOrEmpty(request?.EndReason))
+            body["endReason"] = OneOf(request.EndReason, "endReason", IdentityAgentValues.SessionRequestedEndReasons);
+        return body;
+    }
+
+    /// <summary>Filters of <c>agentMandates.listSessions</c>: <c>limit</c> (1-100), <c>cursor</c>, <c>status</c>.</summary>
+    internal static IReadOnlyDictionary<string, object?> SessionListQuery(IdentityAgentSessionListFilters? filters)
+    {
+        var query = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (filters is null) return query;
+        if (PageLimit(filters.Limit) is { } limit) query["limit"] = limit;
+        if (Text(filters.Cursor, "cursor", max: MaxCursor) is { } cursor) query["cursor"] = cursor;
+        if (!string.IsNullOrEmpty(filters.Status)) query["status"] = OneOf(filters.Status, "status", IdentityAgentValues.SessionStatuses);
+        return query;
+    }
+
+    /// <summary>
     /// Body of <c>POST /api/v1/identity/agent-mandates</c>. <c>perTransactionMax</c> cannot exceed <c>totalMax</c> (compared
-    /// exactly, without floating point).
+    /// exactly, without floating point). Without money limits (a no-money mandate) <c>Actions</c> must list catalog codes only
+    /// (<see cref="IdentityAgentValues.Actions"/>, no <c>custom:</c>), and <c>ConfirmationAbove</c> and <c>Velocity[].MaxAmount</c>
+    /// are refused; which catalog actions carry no amount is the server's decision.
     /// </summary>
     internal static JsonObject CreateMandate(IdentityAgentMandateCreateRequest? request)
     {
         if (request is null) throw Fail("agentMandates.create request must be an object.");
+        return MandateFields(request, withConfirmation: true);
+    }
 
+    /// <summary>
+    /// Body of <c>POST /api/v1/identity/agent-mandates/{mandateId}/delegations</c>: the mandate fields (checked as a create, the
+    /// no-money rule included), the delegating agent's HTTP message signature and the idempotency key; no confirmation.
+    /// </summary>
+    internal static JsonObject Delegation(IdentityAgentMandateDelegationRequest? request)
+    {
+        if (request?.Mandate is not { } mandate) throw Fail("agentMandates.createDelegation request must be an object.");
+        if (mandate.Confirmation is not null) throw Fail("confirmation is not accepted for a delegated mandate.");
+        if (request.AgentProof is null) throw Fail("agentProof is required.");
+        if (request.AgentProof.HttpSignature is null) throw Fail("agentProof.httpSignature is required: the delegating agent signs the request.");
+        var body = MandateFields(mandate, withConfirmation: false);
+        body["agentProof"] = AgentProof(request.AgentProof);
+        body["idempotencyKey"] = Text(request.IdempotencyKey, "idempotencyKey", IdempotencyKey, required: true);
+        return body;
+    }
+
+    private const string NoMoneyLimits = "limits.perTransactionMax, limits.totalMax and limits.currency are required unless actions " +
+        "lists only catalog actions that carry no amount (a no-money mandate).";
+
+    /// <summary>True for a non-empty <c>Actions</c> list whose every code is in the catalog (no <c>custom:</c> code).</summary>
+    private static bool OnlyCatalogActions(IReadOnlyList<IdentityAgentMandateAction>? actions) =>
+        actions is { Count: > 0 } && actions.All(action => action is not null && IdentityAgentValues.Actions.Contains(action.Code));
+
+    /// <summary>A no-money mandate cannot carry <c>ConfirmationAbove</c> or <c>Velocity[].MaxAmount</c>.</summary>
+    private static void NoMoneyRules(IdentityAgentMandateCreateRequest request)
+    {
+        if (request.ConfirmationAbove is not null)
+            throw Fail("confirmationAbove needs the money limits (limits.perTransactionMax, totalMax, currency).");
+        if (request.Velocity is null) return;
+        for (var index = 0; index < request.Velocity.Count; index++)
+        {
+            if (request.Velocity[index]?.MaxAmount is not null)
+                throw Fail($"velocity[{index}].maxAmount needs the money limits (limits.perTransactionMax, totalMax, currency).");
+        }
+    }
+
+    /// <summary><c>limits</c>: the three money fields together (or none for catalog actions alone), <c>maxCount</c> when given.</summary>
+    private static JsonObject? Limits(IdentityAgentMandateLimits? limits, bool onlyCatalogActions)
+    {
+        var money = !string.IsNullOrEmpty(limits?.PerTransactionMax) || !string.IsNullOrEmpty(limits?.TotalMax) ||
+            !string.IsNullOrEmpty(limits?.Currency);
+        var body = new JsonObject();
+        if (!money && !onlyCatalogActions) throw Fail(NoMoneyLimits);
+        if (money)
+        {
+            var perTransactionMax = Minor(limits!.PerTransactionMax, "limits.perTransactionMax");
+            var totalMax = Minor(limits.TotalMax, "limits.totalMax");
+            if (BigInteger.Parse(perTransactionMax, System.Globalization.CultureInfo.InvariantCulture) >
+                BigInteger.Parse(totalMax, System.Globalization.CultureInfo.InvariantCulture))
+                throw Fail("limits.perTransactionMax cannot exceed limits.totalMax.");
+            body["perTransactionMax"] = perTransactionMax;
+            body["totalMax"] = totalMax;
+            body["currency"] = Currency(limits.Currency, "limits.currency");
+        }
+        if (limits?.MaxCount is { } maxCount)
+        {
+            if (maxCount is < 1 or > MaxCount) throw Fail($"limits.maxCount must be an integer from 1 to {MaxCount}.");
+            body["maxCount"] = maxCount;
+        }
+        return body.Count > 0 ? body : null;
+    }
+
+    private static JsonObject MandateFields(IdentityAgentMandateCreateRequest request, bool withConfirmation)
+    {
         var subjectBody = Subject(request.Subject);
 
         var agent = request.Agent ?? throw Fail("agent must be an object.");
         var agentBody = new JsonObject { ["issuerId"] = Text(agent.IssuerId, "agent.issuerId", AgentId, required: true) };
-        if (Text(agent.ActorId, "agent.actorId", AgentId) is { } actorId) agentBody["actorId"] = actorId;
 
-        var limits = request.Limits ?? throw Fail("limits must be an object.");
-        var perTransactionMax = Minor(limits.PerTransactionMax, "limits.perTransactionMax");
-        var totalMax = Minor(limits.TotalMax, "limits.totalMax");
-        if (BigInteger.Parse(perTransactionMax, System.Globalization.CultureInfo.InvariantCulture) >
-            BigInteger.Parse(totalMax, System.Globalization.CultureInfo.InvariantCulture))
-            throw Fail("limits.perTransactionMax cannot exceed limits.totalMax.");
-        var limitsBody = new JsonObject
-        {
-            ["perTransactionMax"] = perTransactionMax,
-            ["totalMax"] = totalMax,
-            ["currency"] = Currency(limits.Currency, "limits.currency"),
-        };
-        if (limits.MaxCount is { } maxCount)
-        {
-            if (maxCount is < 1 or > MaxCount) throw Fail($"limits.maxCount must be an integer from 1 to {MaxCount}.");
-            limitsBody["maxCount"] = maxCount;
-        }
+        var limitsBody = Limits(request.Limits, OnlyCatalogActions(request.Actions));
 
         var body = new JsonObject
         {
             ["subject"] = subjectBody,
             ["agent"] = agentBody,
-            ["limits"] = limitsBody,
         };
+        if (limitsBody is not null) body["limits"] = limitsBody;
         if (request.Scope is { } scope) body["scope"] = Scope(scope);
         if (request.ValidFrom is { } validFrom) body["validFrom"] = RouteRequest.Instant(validFrom);
         body["validUntil"] = request.ValidUntil is { } validUntil ? RouteRequest.Instant(validUntil) : throw Fail("validUntil is required.");
@@ -661,7 +1147,26 @@ internal static class IdentityAgentBodies
         if (Text(request.Audience, "audience", max: MaxAudience) is { } audience) body["audience"] = audience;
         if (request.Velocity is { } velocity) body["velocity"] = Velocity(velocity);
         if (request.ConfirmationAbove is not null) body["confirmationAbove"] = NonNegative(request.ConfirmationAbove, "confirmationAbove");
-        if (request.Confirmation is { } confirmation) body["confirmation"] = Confirmation(confirmation, "confirmation");
+        if (request.Integrity is { } integrity)
+        {
+            body["integrity"] = new JsonObject
+            {
+                ["requireBodyBound"] = integrity.RequireBodyBound ?? throw Fail("integrity.requireBodyBound is required."),
+            };
+        }
+        if (request.Delegation is { } delegation)
+        {
+            var allowed = delegation.Allowed ?? throw Fail("delegation.allowed is required.");
+            var delegationBody = new JsonObject { ["allowed"] = allowed };
+            if (allowed)
+                delegationBody["maxDepth"] = Within(delegation.MaxDepth ?? 0, "delegation.maxDepth", IdentityAgentValues.DelegationMinDepth,
+                    IdentityAgentValues.DelegationMaxDepth);
+            else if (delegation.MaxDepth is not null)
+                throw Fail("delegation.maxDepth is accepted only when delegation.allowed is true.");
+            body["delegation"] = delegationBody;
+        }
+        if (limitsBody is null || !limitsBody.ContainsKey("perTransactionMax")) NoMoneyRules(request);
+        if (withConfirmation && request.Confirmation is { } confirmation) body["confirmation"] = Confirmation(confirmation, "confirmation");
         return body;
     }
 
@@ -786,6 +1291,7 @@ internal static class IdentityAgentBodies
         if (Text(filters.Action, "action", ActionCode) is { } action) query["action"] = action;
         if (!string.IsNullOrEmpty(filters.Recommendation))
             query["recommendation"] = OneOf(filters.Recommendation, "recommendation", IdentityAgentValues.RecommendationDecisions);
+        if (!string.IsNullOrEmpty(filters.SessionId)) query["sessionId"] = Uuid(filters.SessionId, "sessionId");
         if (filters.CreatedFrom > filters.CreatedTo) throw Fail("createdFrom cannot be after createdTo.");
         if (filters.CreatedFrom is { } from) query["createdFrom"] = RouteRequest.Instant(from);
         if (filters.CreatedTo is { } to) query["createdTo"] = RouteRequest.Instant(to);
@@ -820,6 +1326,7 @@ internal static class IdentityAgentBodies
             if (action.Attributes is { } attributes) rule["attributes"] = Attributes(attributes, $"{field}.attributes");
             if (action.Limits is { } limits) rule["limits"] = ActionLimits(limits, $"{field}.limits");
             if (action.RequiresConfirmation is { } confirmation) rule["requiresConfirmation"] = confirmation;
+            if (action.RequireBodyBound is { } bodyBound) rule["requireBodyBound"] = bodyBound;
             list.Add(rule);
         }
         return list;
@@ -908,8 +1415,56 @@ internal static class IdentityAgentBodies
         if (Text(request.ArgumentsDigest, "argumentsDigest", Digest) is { } digest) body["argumentsDigest"] = digest;
         body["idempotencyKey"] = Text(request.IdempotencyKey, "idempotencyKey", IdempotencyKey, required: true);
         if (request.Confirmation is { } confirmation) body["confirmation"] = Confirmation(confirmation, "confirmation");
+        if (Text(request.Currency, "currency", CurrencyCode) is { } currency) body["currency"] = currency;
+        if (Text(request.Action, "action", ActionCode) is { } action) body["action"] = action;
+        if (Text(request.RecipientRef, "recipientRef", Reference, MaxReference) is { } recipient) body["recipientRef"] = recipient;
+        if (Text(request.AgentKeyId, "agentKeyId", AgentKeyIdPattern) is { } keyId) body["agentKeyId"] = keyId;
         return body;
     }
+
+    /// <summary>
+    /// Body of <c>POST /api/v1/identity/agents/reservations/{reservationId}/confirmation-challenge</c>: nothing, or
+    /// <c>{ recipientDisplay }</c> checked as the Node SDK does: at most 128 UTF-16 code units as given and at least one after
+    /// trimming; the trimmed text has no control or line-separator characters and at most 6 decimal digits. The value is sent as
+    /// given (the server trims it); messages never carry it.
+    /// </summary>
+    internal static JsonObject ReservationChallenge(IdentityAgentReservationChallengeRequest? request)
+    {
+        var body = new JsonObject();
+        if (request?.RecipientDisplay is not { } value) return body;
+        var display = TrimJs(value);
+        if (display.Length == 0 || value.Length > MaxRecipientDisplay)
+            throw Fail($"recipientDisplay must be 1 to {MaxRecipientDisplay} characters.");
+        var digits = 0;
+        for (var index = 0; index < display.Length; index++)
+        {
+            var unit = display[index];
+            if (unit <= '\u001f' || unit is >= '\u007f' and <= '\u009f' || unit is '\u2028' or '\u2029')
+                throw Fail("recipientDisplay has an invalid format.");
+            var category = char.IsSurrogatePair(display, index)
+                ? System.Globalization.CharUnicodeInfo.GetUnicodeCategory(display, index)
+                : System.Globalization.CharUnicodeInfo.GetUnicodeCategory(unit);
+            if (category == System.Globalization.UnicodeCategory.DecimalDigitNumber) digits++;
+            if (char.IsSurrogatePair(display, index)) index++;
+        }
+        if (digits > MaxRecipientDisplayDigits) throw Fail($"recipientDisplay must be masked: at most {MaxRecipientDisplayDigits} digits.");
+        body["recipientDisplay"] = value;
+        return body;
+    }
+
+    /// <summary>JavaScript's <c>String.prototype.trim</c>: WhiteSpace (with U+FEFF) and LineTerminator at both ends.</summary>
+    private static string TrimJs(string value)
+    {
+        var start = 0;
+        var end = value.Length;
+        while (start < end && JsWhitespace(value[start])) start++;
+        while (end > start && JsWhitespace(value[end - 1])) end--;
+        return value[start..end];
+    }
+
+    private static bool JsWhitespace(char unit) =>
+        unit is '\t' or '\n' or '\v' or '\f' or '\r' or '\u2028' or '\u2029' or '\uFEFF' ||
+        char.GetUnicodeCategory(unit) == System.Globalization.UnicodeCategory.SpaceSeparator;
 
     /// <summary>
     /// Body of <c>POST /api/v1/identity/agents/reservations/{reservationId}/confirm</c>: <c>{ confirmation, idempotencyKey }</c>,
@@ -967,7 +1522,115 @@ internal static class IdentityAgentBodies
         }
         if (Text(filters.Cursor, "cursor", max: MaxCursor) is { } cursor) query["cursor"] = cursor;
         if (!string.IsNullOrEmpty(filters.Status)) query["status"] = OneOf(filters.Status, "status", IdentityAgentValues.MandateStatuses);
+        if (!string.IsNullOrEmpty(filters.ParentMandateId)) query["parentMandateId"] = Uuid(filters.ParentMandateId, "parentMandateId");
         return query;
+    }
+
+    /// <summary>Body of <c>agentMandates.revokeAll</c>: exactly one of <c>subjectRef</c> and <c>issuerId</c>.</summary>
+    internal static JsonObject RevokeAll(IdentityAgentMandateRevokeAllRequest? request)
+    {
+        if (request is null) throw Fail("agentMandates.revokeAll request must be an object.");
+        if (string.IsNullOrEmpty(request.SubjectRef) == string.IsNullOrEmpty(request.IssuerId))
+            throw Fail("Exactly one of subjectRef and issuerId is required.");
+        var body = new JsonObject();
+        if (Text(request.SubjectRef, "subjectRef", Reference, MaxReference) is { } subjectRef) body["subjectRef"] = subjectRef;
+        if (Text(request.IssuerId, "issuerId", AgentId) is { } issuerId) body["issuerId"] = issuerId;
+        if (Text(request.Reason, "reason", max: MaxReason) is { } reason) body["reason"] = reason;
+        return body;
+    }
+
+    /// <summary>
+    /// Body of <c>agentMandates.search</c>: <c>subjectRef</c> (required, checked like <c>revokeAll</c>), <c>status?</c>,
+    /// <c>issuerId?</c>, <c>limit?</c> (1-100), <c>cursor?</c>. The error never contains the customer id.
+    /// </summary>
+    internal static JsonObject MandateSearch(IdentityAgentMandateSearchRequest? request)
+    {
+        if (request is null) throw Fail("agentMandates.search request must be an object.");
+        var body = new JsonObject { ["subjectRef"] = Text(request.SubjectRef, "subjectRef", Reference, MaxReference, required: true) };
+        if (!string.IsNullOrEmpty(request.Status)) body["status"] = OneOf(request.Status, "status", IdentityAgentValues.MandateStatuses);
+        if (Text(request.IssuerId, "issuerId", AgentId) is { } issuerId) body["issuerId"] = issuerId;
+        if (request.Limit is { } limit)
+        {
+            if (limit is < 1 or > MaxPage) throw Fail($"limit must be an integer from 1 to {MaxPage}.");
+            body["limit"] = limit;
+        }
+        if (Text(request.Cursor, "cursor", max: MaxCursor) is { } cursor) body["cursor"] = cursor;
+        return body;
+    }
+
+    /// <summary>Body of <c>agents.setEmergencyStop</c>: <c>{ suspended, reason? }</c>; a reason is required to turn it on.</summary>
+    internal static JsonObject EmergencyStop(IdentityAgentEmergencyStopRequest? request)
+    {
+        if (request is null) throw Fail("agents.setEmergencyStop request must be an object.");
+        var body = new JsonObject { ["suspended"] = request.Suspended };
+        var reason = Text(request.Reason, "reason", max: MaxReason, required: request.Suspended);
+        // A blank reason is dropped when turning the stop off (the server normalises it), refused when turning it on.
+        if (reason is not null && TrimJs(reason).Length > 0) body["reason"] = reason;
+        else if (request.Suspended) throw Fail("reason is required.");
+        return body;
+    }
+
+    /// <summary>An agent publisher (issuer) id; sent percent-encoded in the path.</summary>
+    internal static string IssuerId(string? value) => Text(value?.Trim(), "issuerId", AgentId, required: true)!;
+
+    /// <summary>Query of <c>agents.getIssuerHistory</c>: <c>{ keyId? }</c>.</summary>
+    internal static IReadOnlyDictionary<string, object?> IssuerHistoryQuery(string? keyId)
+    {
+        var query = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (Text(keyId, "keyId", AgentId) is { } key) query["keyId"] = key;
+        return query;
+    }
+
+    /// <summary>A publisher directory entry id (trimmed).</summary>
+    internal static string DirectoryId(string? value)
+    {
+        var id = value?.Trim();
+        if (id is null || !DirectoryIdPattern.IsMatch(id)) throw Fail("directoryId has an invalid format.");
+        return id;
+    }
+
+    /// <summary>
+    /// Body of <c>agents.addEndpointDomain</c>: <c>{ domain }</c>, sent as given once it passes the server's rules
+    /// (<see cref="EndpointDomainRejection"/>).
+    /// </summary>
+    internal static JsonObject EndpointDomain(IdentityAgentEndpointDomainRequest? request)
+    {
+        if (request is null) throw Fail("agents.addEndpointDomain request must be an object.");
+        if (EndpointDomainRejection(request.Domain) is { } reason) throw Fail($"domain is not a valid agent endpoint domain ({reason}).");
+        return new JsonObject { ["domain"] = request.Domain };
+    }
+
+    /// <summary>
+    /// The server's <c>parseAgentEndpointDomain</c>: the rejection reason (<see cref="IdentityAgentValues.EndpointDomainRejections"/>),
+    /// or null for a valid domain. A host with an optional port, lower-cased; no scheme, path, wildcard, user info, whitespace or IP
+    /// address; at least two labels of 1-63 <c>[a-z0-9-]</c> (no leading or trailing hyphen), at most 253 characters, the last label
+    /// not all digits.
+    /// </summary>
+    internal static string? EndpointDomainRejection(string? raw)
+    {
+        if (raw is null || TrimJs(raw).Length == 0) return "required";
+        if (raw.Length > MaxAudience) return "too_long";
+        var value = TrimJs(raw).ToLowerInvariant();
+        if (value.Contains("://", StringComparison.Ordinal)) return "scheme_not_allowed";
+        if (value.Any(unit => JsWhitespace(unit) || char.IsWhiteSpace(unit))) return "whitespace_not_allowed";
+        if (value.Contains('*')) return "wildcard_not_allowed";
+        if (value.Contains('@')) return "userinfo_not_allowed";
+        if (value.IndexOfAny(['/', '?', '#']) >= 0) return "path_not_allowed";
+        if (value.StartsWith('[')) return "ip_literal_not_allowed";
+        var colon = value.LastIndexOf(':');
+        if (colon >= 0)
+        {
+            var port = value[(colon + 1)..];
+            value = value[..colon];
+            if (!PortPattern.IsMatch(port) || int.Parse(port, System.Globalization.CultureInfo.InvariantCulture) is < 1 or > 65535 ||
+                port.StartsWith('0')) return "invalid_port";
+            if (value.Contains(':')) return "ip_literal_not_allowed";
+        }
+        if (value.EndsWith('.')) value = value[..^1];
+        if (Ipv4Pattern.IsMatch(value)) return "ip_literal_not_allowed";
+        var labels = value.Split('.');
+        if (value.Length == 0 || value.Length > 253 || labels.Length < 2 || DigitsPattern.IsMatch(labels[^1])) return "invalid_hostname";
+        return labels.All(label => DomainLabelPattern.IsMatch(label)) ? null : "invalid_hostname";
     }
 
     /// <summary>Body of <c>agentMandates.revoke</c>: <c>{ reason? }</c>; no reason is sent as <c>{}</c>.</summary>

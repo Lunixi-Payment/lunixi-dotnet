@@ -366,7 +366,7 @@ var links = await lunixi.Identity.AccountLinksAsync(traceId);
 if (IdentitySignals.IsDeviceShared(links)) { /* one device, several accounts: review */ }
 ```
 
-`lunixi.Kyc` creates KYC, KYB and evidence sessions (`person` / `company` are sent as `customer` with its `customerType`, `metadata` as `evidenceContextJson`), sets the jurisdiction and primary document, uploads documents from the server, submits, sends to manual review and reads the timeline, your KYC policy, webhook deliveries and erasure requests. `ListSessionsAsync` takes only `limit` and `cursor`. The browser capture runs with the publishable key; the `kyc.*` webhook (`KycEvents`) is the authority for the result, and `KycAssuranceLevels.Meets` compares an achieved assurance level with the one you require. `lunixi.Identity` analyses browser fingerprint traces (`AnalyzeSyncAsync`, `AnalyzeAsync`) and reads account links, sessions, related sessions, timelines and top sources; it returns signals, not an allow / block verdict. Both surfaces are bearer-only, checked against `KycRoutes` / `IdentityRoutes`, and never put a document image or field value in an error message.
+`lunixi.Kyc` creates KYC, KYB and evidence sessions (`person` / `company` are sent as `customer` with its `customerType`, `metadata` as `evidenceContextJson`), sets the jurisdiction and primary document, uploads documents from the server, submits, sends to manual review and reads the timeline, your KYC policy, webhook deliveries and erasure requests. `ListSessionsAsync` takes only `limit` and `cursor`. The browser capture runs with the publishable key; the `kyc.*` webhook (`KycEvents`) is the authority for the result, and `KycAssuranceLevels.Meets` compares an achieved assurance level with the one you require. `lunixi.Identity` analyses browser fingerprint traces (`AnalyzeSyncAsync`, `AnalyzeAsync`) and reads account links, sessions, related sessions, timelines and top sources; it returns signals, not an allow / block verdict. `AnalyzeSyncAsync` / `AnalyzeAsync` send a replay-protection `requestNonce` (1-200 characters); the SDK generates one per call when you give none (the server refuses a synchronous analysis without it, `identity.analysis.nonce_required`). A repeated attempt of the same call carries the same nonce and gets the stored result; a nonce reused with a different body is refused (`identity.analysis.nonce_reuse`). Both surfaces are bearer-only, checked against `KycRoutes` / `IdentityRoutes`, and never put a document image or field value in an error message.
 
 ### Agents calling your API or MCP tools
 
@@ -377,7 +377,7 @@ When an AI agent calls your API or a tool of your own MCP server, there is no br
 var mandate = await lunixi.Identity.AgentMandates.CreateAsync(new IdentityAgentMandateCreateRequest
 {
     Subject = new IdentityAgentMandateSubject { Id = "customer-42" },   // your customer id, stored as a keyed hash
-    Agent = new IdentityAgentMandateAgent { IssuerId = "agent.example", ActorId = "assistant-01" },
+    Agent = new IdentityAgentMandateAgent { IssuerId = "agent.example" },   // granted to the publisher's agent
     Limits = new IdentityAgentMandateLimits { PerTransactionMax = "50000", TotalMax = "200000", Currency = "TRY" },
     ValidUntil = DateTimeOffset.UtcNow.AddDays(30),
 });
@@ -484,6 +484,7 @@ catch
 - With `Action`, `Amount` is no longer required with a mandate: actions that move no money (`account.balance_read`) send none. The context may carry `AccountRef`, `LookbackDays` (0-3660), `InstrumentRef` and `InstitutionRef` for actions limited by data scope or by an allow-list.
 - `ArgumentsDigest(value)` is `sha256:` and the hex SHA-256 of the canonical JSON (RFC 8785) of the value; members are sorted, so key order does not matter. It accepts a `JsonElement`, a `JsonNode`, dictionaries with string keys, lists and integers. Whole numbers only (decided by value: `1.0` is `1`; a fraction is refused): pass amounts and decimals as strings, or it throws `LunixiConfigurationException`.
 - The mandate is evidence: it does not start or stop a payment. Your own rule decides.
+- Integrity: `Integrity = new IdentityAgentMandateIntegrity { RequireBodyBound = true }` makes the mandate refuse a call whose agent signature does not cover the request body (forward `ContentDigest` and `BodyDigest`, see below): nothing is debited or held and the reason is `body_not_bound`. `IdentityAgentMandateAction.RequireBodyBound` overrides it for one action type. The mandate answer shows `integrity` and `actions[].requireBodyBound` when set.
 
 #### User confirmation with a passkey
 
@@ -502,9 +503,21 @@ await lunixi.Identity.AgentConfirmationKeys.RegisterAsync(new IdentityAgentConfi
 
 // A held amount, in three steps: reserve (VerifyAsync with Reserve = true) → confirm → your tool → commit.
 var agents = lunixi.Identity.Agents;
-var challenge = await agents.CreateReservationConfirmationChallengeAsync(reservationId);
-// Your page calls navigator.credentials.get({ publicKey: { challenge: <challenge.challenge, base64url-decoded>,
-// rpId: "shop.example.com", allowCredentials: [...] } }) and posts the result back to your server.
+var challenge = await agents.CreateReservationConfirmationChallengeAsync(reservationId, new IdentityAgentReservationChallengeRequest
+{
+    RecipientDisplay = "TR** **** **** **** **** **26",   // masked by you: at most 6 digits, not stored
+});
+var context = challenge.GetProperty("context");
+if (!IdentityAgentsClient.VerifyConfirmationChallenge(challenge) ||
+    context.GetProperty("reservationId").GetString() != reservationId || context.GetProperty("amount").GetString() != "12500")
+{
+    // Not bound to its context, or not the transaction you are about to run: do not prompt.
+    await agents.ReleaseReservationAsync(reservationId, new IdentityAgentReservationReleaseRequest { IdempotencyKey = "order-42-release-1" });
+    return;
+}
+// Your page first shows challenge.statement exactly as returned (action, amount, currency, recipient, agentPublisher).
+// Only when the user accepts it does it call navigator.credentials.get({ publicKey: { challenge: <challenge.challenge,
+// base64url-decoded>, rpId: "shop.example.com", allowCredentials: [...] } }) and post the result back to your server.
 var confirmed = await agents.ConfirmReservationAsync(reservationId, new IdentityAgentReservationConfirmRequest
 {
     IdempotencyKey = "order-42-confirm-1",
@@ -523,10 +536,12 @@ if (confirmed.GetProperty("outcome").GetString() != "confirmed")
 try
 {
     await RunYourTransferToolAsync(toolArguments);
-    // The hold is confirmed: the commit needs no assertion.
+    // The hold is confirmed: the commit needs no assertion. The binding fields are optional; each is compared with the
+    // confirmed hold only when given.
     await agents.CommitReservationAsync(reservationId, new IdentityAgentReservationCommitRequest
     {
         Amount = "12500", ArgumentsDigest = digest, IdempotencyKey = "order-42-commit-1",
+        Currency = "TRY", Action = "transfer.fast", RecipientRef = "payee-001", AgentKeyId = "agent-key-2026-01",
     });
 }
 catch
@@ -535,7 +550,12 @@ catch
         new IdentityAgentReservationReleaseRequest { IdempotencyKey = "order-42-release-1" });
     throw;
 }
+var receipt = await agents.GetReservationReceiptAsync(reservationId);   // stored at commit
 ```
+
+- The reservation challenge is derived: `challenge` = base64url(SHA-256(`serverNonce` bytes ‖ `contextDigest` bytes)) and `contextDigest` = SHA-256 of the canonical JSON of `context` (mandate, reservation, action, amount, currency, recipient hash when the hold has one, arguments digest, agent publisher, agent key, expiry). `IdentityAgentsClient.VerifyConfirmationChallenge(answer)` recomputes both and compares them in constant time; a context whose `typ` is not `agent_confirmation_context`, whose `v` is not 1 or with a member that is not a string or null does not verify, and `contextDigest` may be left out. It does not check that the context is your transaction, so compare `context` with your own record. `IdentityAgentsClient.ConfirmationContextDigest(context)` and `IdentityAgentsClient.DeriveConfirmationChallenge(serverNonce, contextDigest)` compute the two values on their own. Show `statement` (`action`, `amount`, `currency`, `recipient` when you sent one, `agentPublisher`) to the user before the passkey prompt, exactly as returned. A `RecipientDisplay` is sent as given (the server trims it). One that is longer than 128 characters, blank, carries a control character or more than 6 digits throws `LunixiConfigurationException` before sending (the message never carries the value).
+- Commit binding: `Currency`, `Action`, `RecipientRef` (hashed by the server, never stored) and `AgentKeyId` (the `keyid` of the agent call that runs the tool) are checked only when given. A mismatch answers `outcome` `currency_mismatch`, `action_mismatch`, `recipient_mismatch` or `agent_key_mismatch` with `applied` false; the hold stays open.
+- Receipt: `GetReservationReceiptAsync(reservationId)` returns the receipt stored at commit: `receipt` (the agent verification with `verificationId`, `bodyBound` and the signature digest; the hold; the user's confirmation with the credential hash, challenge, context and statement digests; the commit time), `receiptDigest` (SHA-256 of its canonical JSON), `signingAlg`, `verifiable`, and `receiptJws` / `signingKid` only when `verifiable` (asymmetric signature). After the customer's data was erased `receipt` is null and `subjectErasedAt` is set. A hold without a receipt (not committed) throws `LunixiApiException` with `StatusCode` 404 and `Code` `identity.agent_mandate.receipt_not_found`.
 
 - `ConfirmReservationAsync` verifies the assertion and records it on the hold; the hold stays `reserved` (same expiry) and can still be released. Its `outcome` is `confirmed` (already confirmed: `confirmed` with `applied` false), `confirmation_invalid` with `confirmationReason`, `reservation_expired`, `reservation_committed` or `reservation_released`. You can also send the assertion directly with the commit (`IdentityAgentReservationCommitRequest.Confirmation`).
 - Commit, confirm and release answers always carry `userConfirmed` (a verified confirmation is recorded on the hold). When the mandate itself was confirmed with a passkey, a verify that debits or holds reads `agent.mandate.userConfirmed: true`; that is not a confirmation of this use.
@@ -565,6 +585,164 @@ var signature = new IdentityAgentHttpSignature
 - The answer carries `bodyBound` (and `bodyDigestAlgorithm` when bound). `ContentDigest(body)` hashes bytes as they are and a string as UTF-8.
 - When you chose an agent policy in the panel (`strict`, `balanced` or `observe`), verify answers carry `recommendation` (`decision` `allow`, `deny` or `require_confirmation`, `reasonCodes`, `policy`, `policyVersion`; with `observe` also `wouldDecide`). It is advice about the agent's call: it never starts or stops a payment and is not a fraud decision; your own rule still decides. A hold made by the call stays held until you release it. `Agents.GetPolicyAsync()` reads the chosen policy (changed in the panel only).
 - `Agents.ListVerificationsAsync(new IdentityAgentVerificationListFilters { Recommendation = "deny", CreatedFrom = from })` and `Agents.GetVerificationAsync(verificationId)` read the durable record of every verification; a record that is not found throws with `StatusCode` 404 and `Code` `identity.agent_verification.not_found`.
+
+#### Agent sessions
+
+An agent can log in with the user's mandate instead of the user's password. `OpenSessionAsync` verifies the agent's signature, debits one `auth.login` from the mandate and opens a short-lived session bound to the mandate, the customer and the agent (publisher and signing key). On each later call, `IntrospectSessionAsync` (or `VerifyAsync` with `SessionToken`) tells whether the session is still valid and whether the calling agent is the one that opened it. Lunixi only records the session and reports its state: whether to let the agent in is your decision, and your own site session is not touched.
+
+```csharp
+var agents = lunixi.Identity.Agents;
+
+// Login: the agent signed its login request to your server.
+var login = await agents.OpenSessionAsync(new IdentityAgentSessionOpenRequest
+{
+    AgentProof = new IdentityAgentProof { HttpSignature = loginSignature },
+    Surface = "mcp", MandateId = mandateId, SubjectRef = "customer-42", IdempotencyKey = "login-42-0001",
+    TtlSeconds = 900, IdleTimeoutSeconds = 300,
+    Context = new IdentityAgentSessionContext { ToolName = "login" },
+});
+var session = login.GetProperty("session");
+if (!session.GetProperty("opened").GetBoolean())
+    return RefuseLogin(session.GetProperty("reason").GetString());   // gate on session.opened, not on HTTP 200
+if (session.GetProperty("tokenReturned").GetBoolean())
+{
+    // The token is returned once. Keep it on your server (encrypted at rest), never in a URL or a log.
+    await sessionStore.SaveAsync("customer-42", session.GetProperty("id").GetString()!, session.GetProperty("token").GetString()!);
+}
+
+// Each later agent call: the agent presents the token; check it with the signature of this call.
+var state = (await agents.IntrospectSessionAsync(new IdentityAgentSessionIntrospectRequest
+{
+    SessionToken = presentedToken,
+    AgentProof = new IdentityAgentProof { HttpSignature = callSignature },
+})).GetProperty("session");
+if (state.GetProperty("status").GetString() != "active" ||
+    !state.TryGetProperty("binding", out var binding) || binding.GetString() != "matched")
+    return RefuseCall();   // ended, expired, not_found, or another agent presented the token
+
+// Logout.
+await agents.EndSessionAsync(session.GetProperty("id").GetString()!, new IdentityAgentSessionEndRequest { EndReason = "logout" });
+```
+
+- The mandate must be created with action catalog version 2 or later and allow `auth.login` (`IdentityAgentValues.Actions`: `auth.login`, `auth.token_refresh`, `auth.logout`, `auth.signup`, `auth.password_reset`, `auth.session_list`; nature `access`). A mandate created earlier answers `opened: false` with `catalog_version_unsupported`; a mandate with 10 open sessions, `session_limit`.
+- A replay with the same `IdempotencyKey` returns the same session id with `tokenReturned: false` and no `token` (`replayed: true`): use the token of the first answer. `TtlSeconds` is 60-86400 (default 900) and never past the mandate's `validUntil`; `IdleTimeoutSeconds` is 60-3600 and is renewed on every valid use.
+- `VerifyAsync` with `SessionToken` answers `session` (`status`, `binding`) and does not debit or hold when the session is not active (`session_not_active`) or the calling agent did not open it (`session_binding_mismatch`); with an agent policy these are also recommendation reason codes. `ListVerificationsAsync(new IdentityAgentVerificationListFilters { SessionId = id })` filters the records, and each record carries `sessionId`.
+- `IntrospectSessionAsync` answers `not_found` for an unknown token and for another merchant's token alike. `binding` (`IdentityAgentValues.SessionBindings`) is present only when you sent `AgentProof`.
+- `RefreshSessionAsync(sessionId, new IdentityAgentSessionRefreshRequest { IdempotencyKey = …, TtlSeconds = … })` extends an active session (the token does not change; the mandate must allow `auth.token_refresh`); `refreshed: false` is an answer with a `reason`. `EndSessionAsync(sessionId[, request])` is idempotent (`ended: false` when already over); `EndReason` is `logout` (default) or `ended_by_merchant`. Revoking the mandate or erasing the customer ends its sessions at once.
+- `AgentMandates.ListSessionsAsync(mandateId, new IdentityAgentSessionListFilters { Status = "active" })` lists the sessions of a mandate (never the token).
+- The token never appears in an exception message, a URL or `IdentityAgentSessionIntrospectRequest.ToString()`. The answer of `OpenSessionAsync` is a `JsonElement` that holds the token: do not log it.
+
+#### One customer's mandates
+
+`AgentMandates.SearchAsync` lists every mandate one customer granted (delegated mandates of the same customer included), newest first, as a `LunixiPage` like `ListAsync`. The customer id travels in the request body, never in a URL, and Lunixi does not store it.
+
+```csharp
+var search = new IdentityAgentMandateSearchRequest { SubjectRef = "customer-42", Status = "active", Limit = 50 };
+var page = await lunixi.Identity.AgentMandates.SearchAsync(search);
+foreach (var mandate in page.Items) Show(mandate.GetProperty("id").GetString());
+// next page: the same request with Cursor = page.NextCursor while page.HasMore
+```
+
+#### Emergency stop and bulk revoke
+
+The emergency stop suspends every agent operation of your account at once; bulk revoke withdraws every mandate of one customer or of one agent publisher.
+
+```csharp
+var agents = lunixi.Identity.Agents;
+var mandates = lunixi.Identity.AgentMandates;
+
+// Stop: no agent debit, hold, confirmation, commit, session opening or refresh until you resume.
+await agents.SetEmergencyStopAsync(new IdentityAgentEmergencyStopRequest { Suspended = true, Reason = "suspected agent abuse" });
+
+// Revoke every mandate of one customer (or IssuerId: every mandate granted to one publisher), 500 per call.
+var revokeAll = new IdentityAgentMandateRevokeAllRequest { SubjectRef = "customer-42", Reason = "customer_request" };
+JsonElement result;
+do result = await mandates.RevokeAllAsync(revokeAll);   // the same request again while hasMore is true
+while (result.GetProperty("hasMore").GetBoolean());
+
+// Resume.
+await agents.SetEmergencyStopAsync(new IdentityAgentEmergencyStopRequest { Suspended = false });
+```
+
+- While the stop is on, a debit or hold answers `agent_operations_suspended` (mandate outcome, `mandateConsumption.skippedReason`), commit and confirm answer the outcome `agent_operations_suspended` with the hold left open, and opening or refreshing a session is refused with the same reason. `VerifyAsync` still returns evidence about who the agent is; with an agent policy the recommendation is `deny` with `agent_operations_suspended`. Ending sessions, revoking mandates and releasing holds keep working.
+- `Reason` is required when turning the stop on (at most 256 characters, not blank; refused before sending otherwise); a blank reason is not sent when turning it off. Setting the current state again changes nothing (`changed` false). `GetEmergencyStopAsync()` answers who changed it, when and why, with recent changes; policy history entries written by the stop carry `change: "emergency_stop"`.
+- `RevokeAllAsync` takes exactly one of `SubjectRef` and `IssuerId` (refused before sending otherwise). Each mandate is revoked like `RevokeAsync`: its open holds are released (`releaseReason` `mandate_revoked`), its sessions end and its delegated mandates are revoked too. At most `IdentityAgentValues.RevokeAllBatchLimit` (500) mandates per call.
+
+#### Delegation chains
+
+A mandate created with `Delegation = new IdentityAgentMandateDelegation { Allowed = true, MaxDepth = 2 }` lets its agent hand a narrower mandate to another publisher's agent. You create the delegated mandate on behalf of the delegating agent, forwarding that agent's signature:
+
+```csharp
+var child = await lunixi.Identity.AgentMandates.CreateDelegationAsync(parentMandateId, new IdentityAgentMandateDelegationRequest
+{
+    Mandate = new IdentityAgentMandateCreateRequest
+    {
+        Subject = new IdentityAgentMandateSubject { Id = "customer-42" },
+        Agent = new IdentityAgentMandateAgent { IssuerId = "partner-agent.example" },   // the publisher receiving the delegation
+        Limits = new IdentityAgentMandateLimits { PerTransactionMax = "10000", TotalMax = "50000", Currency = "TRY" },
+        ValidUntil = DateTimeOffset.UtcNow.AddDays(7),
+    },
+    AgentProof = new IdentityAgentProof { HttpSignature = delegatingAgentSignature },   // verified like VerifyAsync, replay-protected
+    IdempotencyKey = "delegate-0001",
+});
+// child: parentMandateId, rootMandateId, depth, delegatedByIssuerId, replayed
+```
+
+- The delegated mandate must fit inside its parent: same customer and currency, scope a subset, every limit at most the parent's, validity inside the parent's, depth at most `delegation.maxDepth` (1-3; the root is depth 0). Constraints you leave out (count, lists, tools, actions, windows, confirmation threshold, body rule) are inherited from the parent by the server; the money limits follow the same rule as a create (left out only for catalog actions alone). Every use of the delegated mandate also counts against every ancestor; a refusal anywhere in the chain carries `refusedByMandateId` (and reasons `parent_not_active`, `issuer_inactive`).
+- A refusal throws `LunixiApiException` with 400 and `IdentityAgentErrorCodes.MandateDelegationRefused`; `details.field` and `details.reason` (`IdentityAgentValues.DelegationRefusalReasons`) say why. A delegated mandate takes no passkey `Confirmation`.
+- `GetChainAsync(mandateId)` answers the ancestors (root first) and the direct delegated mandates (ids, depth, status, publishers only). `ListAsync(new IdentityAgentMandateListFilters { ParentMandateId = id })` pages through the direct delegated mandates. The receipt of a hold committed under a delegated mandate carries `chain`; an ancestor's reservation list shows the mirror of that hold with `delegatedFromMandateId`.
+
+#### Mandates that move no money
+
+When every action of a mandate moves no amount (data reads, access, settings), `Limits` may be left out:
+
+```csharp
+await lunixi.Identity.AgentMandates.CreateAsync(new IdentityAgentMandateCreateRequest
+{
+    Subject = new IdentityAgentMandateSubject { Id = "customer-42" },
+    Agent = new IdentityAgentMandateAgent { IssuerId = "agent.example" },
+    Actions = [new IdentityAgentMandateAction { Code = "account.balance_read" }, new IdentityAgentMandateAction { Code = "account.transactions_read" }],
+    ValidUntil = DateTimeOffset.UtcNow.AddDays(30),
+});
+```
+
+- `PerTransactionMax`, `TotalMax` and `Currency` go together. Leaving them out needs `Actions` made of catalog codes only (`IdentityAgentValues.Actions`, no `custom:` or unknown code), and then `ConfirmationAbove` and `Velocity[].MaxAmount` are refused before sending; which catalog actions carry no amount is the server's decision. Such a mandate refuses any use with an amount (`amount_not_allowed`), and its answer has `limits.perTransactionMax`, `totalMax` and `currency` null: check `ValueKind` before reading them.
+
+#### Trust layers and agent history
+
+"Verified" is not the same as "trusted": a verified publisher signature says who the agent is, not that it behaves well. Ask `VerifyAsync` to name the layers separately, and to add the facts your account has about the publisher:
+
+```csharp
+var evidence = await lunixi.Identity.Agents.VerifyAsync(new IdentityAgentVerifyRequest
+{
+    AgentProof = proof, Surface = "mcp", IdempotencyKey = "order-42-verify",
+    Include = ["trust", "agentHistory"],
+});
+// trust: publisher (verified | unverified | failed), session, bodyBound, userConfirmed, history
+// agentHistory: issuerId, firstSeenAt, lastSeenAt, last24h / last30d counts, windowCapped (null when unknown)
+```
+
+- History is facts, not a score: first and last seen, verifications and failed proofs for the last 24 hours and 30 days (this call excluded); no customer data. It does not change the recommendation. With more than 10,000 verifications in 30 days `windowCapped` is true and the 30-day counts are a lower bound.
+- `Agents.GetIssuerHistoryAsync("agent.example", "agent-key-2026-01")` answers the full facts of one publisher registered for your account (also mandate refusals by reason, invalid confirmations, ended sessions by reason). The issuer id is percent-encoded in the path. A publisher that is not registered throws with 404 and `IdentityAgentErrorCodes.HistoryIssuerNotFound`.
+
+#### Agent endpoint domains and the publisher directory
+
+If your MCP or API server answers on a host that is not one of the origins of your identity publishable keys, register it as an agent endpoint domain; the agent signature's `@authority` may then be that host. Passkey origins are not affected.
+
+```csharp
+var agents = lunixi.Identity.Agents;
+await agents.AddEndpointDomainAsync(new IdentityAgentEndpointDomainRequest { Domain = "mcp.shop.example" });
+var domains = await agents.ListEndpointDomainsAsync();   // items, maxItems
+await agents.RemoveEndpointDomainAsync(domainId);
+
+// Known agent publishers curated by Lunixi: enable one instead of registering it by hand.
+var directory = await agents.ListPublisherDirectoryAsync();   // items
+await agents.EnablePublisherDirectoryEntryAsync("example-agent");
+await agents.DisablePublisherDirectoryEntryAsync("example-agent");
+```
+
+- A domain is a host with an optional port (`api.shop.example:8443`): no scheme, path, wildcard, user info, whitespace or IP address, at least two labels. One the server would refuse throws `LunixiConfigurationException` before sending (`IdentityAgentValues.EndpointDomainRejections` lists the reasons). Adding a registered domain again answers `added` false. At most 50 per account: one more is 409 `EndpointDomainLimitReached`.
+- Enabling a directory entry is idempotent (`changed` false). A suspended entry is 409 `PublisherDirectoryEntrySuspended`; a publisher you registered by hand, 409 `PublisherDirectoryIssuerConflict`; an unknown entry, 404. When Lunixi suspends an entry, the publisher becomes inactive for every account that enabled it (no verification, mandate debits stop with `issuer_inactive`).
 
 ## Marketplace sub-dealers
 

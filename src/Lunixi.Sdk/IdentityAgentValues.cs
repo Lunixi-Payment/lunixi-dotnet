@@ -1,7 +1,7 @@
 namespace Lunixi;
 
 /// <summary>
-/// Value sets of the agent routes (<c>agents.*</c>, <c>agentMandates.*</c>, <c>agentConfirmationKeys.*</c>), the Node SDK's <c>IDENTITY_AGENT_*</c> lists.
+/// Value sets of the agent routes (<c>agents.*</c> with the agent sessions, <c>agentMandates.*</c>, <c>agentConfirmationKeys.*</c>), the Node SDK's <c>IDENTITY_AGENT_*</c> lists.
 /// Answers may carry values added later: keep values you do not know.
 /// </summary>
 public static class IdentityAgentValues
@@ -27,31 +27,107 @@ public static class IdentityAgentValues
     /// <summary>Stored status of a mandate (the <c>status</c> filter of <see cref="IdentityAgentMandatesClient.ListAsync"/>).</summary>
     public static IReadOnlyList<string> MandateStatuses { get; } = ["active", "revoked", "exhausted", "expired"];
 
-    /// <summary><c>agent.mandate.reason</c> and <c>mandateConsumption.outcome</c> (besides <c>allowed</c>).</summary>
+    /// <summary>
+    /// <c>agent.mandate.reason</c> and <c>mandateConsumption.outcome</c> (besides <c>allowed</c>). <c>body_not_bound</c>: the
+    /// mandate (or the action) requires that the agent's signature covers the request body and it does not.
+    /// <c>agent_operations_suspended</c>: your emergency stop is on. <c>issuer_inactive</c>: the agent publisher of the mandate (or of
+    /// an ancestor) is inactive for your account. <c>parent_not_active</c>: an ancestor of a delegated mandate is no longer active.
+    /// <c>amount_not_allowed</c>: a mandate that moves no money was used with an amount.
+    /// </summary>
     public static IReadOnlyList<string> MandateReasonCodes { get; } =
     [
         "subject_mismatch", "revoked", "expired", "not_yet_valid", "exhausted", "agent_mismatch", "context_not_allowed",
         "recipient_not_allowed", "currency_mismatch", "per_transaction_limit", "count_limit", "total_limit", "not_found",
         "action_not_allowed", "tool_not_allowed", "audience_mismatch", "amount_missing", "data_scope_not_allowed",
         "instrument_not_allowed", "institution_not_allowed", "action_per_transaction_limit", "action_count_limit",
-        "action_total_limit", "velocity_amount_limit", "velocity_count_limit", "confirmation_required",
+        "action_total_limit", "velocity_amount_limit", "velocity_count_limit", "confirmation_required", "body_not_bound",
+        "agent_operations_suspended", "issuer_inactive", "parent_not_active", "amount_not_allowed",
     ];
 
-    /// <summary><c>mandateConsumption.skippedReason</c> and <c>mandateReservation.skippedReason</c>: why the mandate was not debited or held.</summary>
+    /// <summary>
+    /// <c>mandateConsumption.skippedReason</c> and <c>mandateReservation.skippedReason</c>: why the mandate was not debited or held.
+    /// <c>session_not_active</c> / <c>session_binding_mismatch</c> come with a <c>SessionToken</c>; <c>session_limit</c> /
+    /// <c>catalog_version_unsupported</c> are also the <c>reason</c> of a session that was not opened.
+    /// </summary>
     public static IReadOnlyList<string> ConsumptionSkipReasons { get; } =
-        ["consume_not_requested", "mandate_not_provided", "agent_not_verified", "subject_ref_missing", "replay_unprotected"];
+    [
+        "consume_not_requested", "mandate_not_provided", "agent_not_verified", "subject_ref_missing", "replay_unprotected",
+        "session_not_active", "session_binding_mismatch", "session_limit", "catalog_version_unsupported", "agent_operations_suspended",
+    ];
 
     /// <summary>
     /// <c>outcome</c> of <see cref="IdentityAgentsClient.CommitReservationAsync"/> / <see cref="IdentityAgentsClient.ReleaseReservationAsync"/>.
     /// With <c>confirmation_required</c> (no confirmation sent) and <c>confirmation_invalid</c> (the assertion did not verify; the
     /// reason is in <c>confirmationReason</c>) the hold stays open. <c>confirmed</c> is the outcome of
     /// <see cref="IdentityAgentsClient.ConfirmReservationAsync"/>: the assertion is recorded and the hold stays <c>reserved</c>.
+    /// <c>currency_mismatch</c>, <c>action_mismatch</c>, <c>recipient_mismatch</c> and <c>agent_key_mismatch</c>: a binding field
+    /// sent with the commit differs from the hold; the hold stays open. <c>agent_operations_suspended</c>, <c>issuer_inactive</c> and
+    /// <c>parent_not_active</c>: no commit or confirmation happens and the hold stays open (releasing it still works).
     /// </summary>
     public static IReadOnlyList<string> ReservationOutcomes { get; } =
     [
         "committed", "released", "reservation_expired", "reservation_committed", "reservation_released", "amount_mismatch",
-        "arguments_mismatch", "confirmation_required", "confirmation_invalid", "confirmed",
+        "arguments_mismatch", "confirmation_required", "confirmation_invalid", "confirmed", "currency_mismatch", "action_mismatch",
+        "recipient_mismatch", "agent_key_mismatch", "agent_operations_suspended", "issuer_inactive", "parent_not_active",
     ];
+
+    /// <summary><c>releaseReason</c> of a released hold; <c>mandate_revoked</c>: the mandate (or an ancestor) was revoked.</summary>
+    public static IReadOnlyList<string> ReservationReleaseReasons { get; } = ["requested", "expired", "subject_erased", "mandate_revoked"];
+
+    /// <summary>
+    /// <c>Include</c> of <see cref="IdentityAgentsClient.VerifyAsync"/>: <c>trust</c> (the trust layers named separately) and
+    /// <c>agentHistory</c> (facts about the publisher at your account).
+    /// </summary>
+    public static IReadOnlyList<string> VerifyIncludeValues { get; } = ["trust", "agentHistory"];
+
+    /// <summary>
+    /// <c>trust.publisher</c> of <see cref="IdentityAgentsClient.VerifyAsync"/>: <c>verified</c> means the publisher's signature checked
+    /// out, not that the agent is trustworthy.
+    /// </summary>
+    public static IReadOnlyList<string> TrustPublisherStates { get; } = ["verified", "unverified", "failed"];
+
+    /// <summary><c>selector</c> of the answer of <see cref="IdentityAgentMandatesClient.RevokeAllAsync"/>.</summary>
+    public static IReadOnlyList<string> RevokeAllSelectors { get; } = ["subject", "issuer"];
+
+    /// <summary>
+    /// Known <c>details.reason</c> values of 400 <see cref="IdentityAgentErrorCodes.MandateDelegationRefused"/> (<c>details.field</c>
+    /// names the body field). A failed <c>agentProof</c> carries the verification reason instead, so the list is not closed.
+    /// </summary>
+    public static IReadOnlyList<string> DelegationRefusalReasons { get; } =
+    [
+        "not_subset", "exceeds_parent", "looser_than_parent", "currency_mismatch", "before_parent", "after_parent", "differs_from_parent",
+        "not_allowed", "exceeds_max_depth", "same_issuer", "subject_mismatch", "parent_not_active", "agent_operations_suspended",
+        "issuer_inactive", "issuer_not_registered", "issuer_mismatch", "not_supported",
+    ];
+
+    /// <summary><c>trust.session.status</c> of <see cref="IdentityAgentsClient.VerifyAsync"/> (<c>not_presented</c>: no session token sent).</summary>
+    public static IReadOnlyList<string> TrustSessionStatuses { get; } =
+        ["active", "ended", "expired", "not_found", "not_presented", "not_opened"];
+
+    /// <summary>
+    /// <c>details.reason</c> of 400 <see cref="IdentityAgentErrorCodes.EndpointDomainInvalidInput"/>; the SDK refuses the same domains
+    /// before sending.
+    /// </summary>
+    public static IReadOnlyList<string> EndpointDomainRejections { get; } =
+    [
+        "required", "too_long", "scheme_not_allowed", "path_not_allowed", "wildcard_not_allowed", "userinfo_not_allowed",
+        "whitespace_not_allowed", "ip_literal_not_allowed", "invalid_port", "invalid_hostname",
+    ];
+
+    /// <summary><c>status</c> of a shared publisher directory entry.</summary>
+    public static IReadOnlyList<string> PublisherDirectoryStatuses { get; } = ["listed", "suspended"];
+
+    /// <summary>The most mandates one <see cref="IdentityAgentMandatesClient.RevokeAllAsync"/> call handles; repeat while <c>hasMore</c>.</summary>
+    public const int RevokeAllBatchLimit = 500;
+
+    /// <summary>The shallowest <c>delegation.maxDepth</c> (the root mandate is depth 0).</summary>
+    public const int DelegationMinDepth = 1;
+
+    /// <summary>The deepest delegation chain (<c>delegation.maxDepth</c> 1-3; the root mandate is depth 0).</summary>
+    public const int DelegationMaxDepth = 3;
+
+    /// <summary>The most agent endpoint domains per account.</summary>
+    public const int EndpointDomainMax = 50;
 
     /// <summary>
     /// <c>reservationStatus</c> of a reservation (an open reservation past its expiry reads <c>expired</c>). The <c>status</c> filter
@@ -74,7 +150,35 @@ public static class IdentityAgentValues
     /// (<see cref="MandateReasonCodes"/>) is listed too.
     /// </summary>
     public static IReadOnlyList<string> RecommendationReasonCodes { get; } =
-        ["agent_proof_failed", "agent_proof_missing", "mandate_not_provided", "mandate_refused", "confirmation_required"];
+    [
+        "agent_proof_failed", "agent_proof_missing", "mandate_not_provided", "mandate_refused", "confirmation_required",
+        "session_not_active", "session_binding_mismatch", "body_not_bound", "agent_operations_suspended",
+    ];
+
+    /// <summary>
+    /// Stored status of an agent session (the <c>status</c> filter of <see cref="IdentityAgentMandatesClient.ListSessionsAsync"/>). An
+    /// active session past its expiry or idle timeout reads <c>expired</c>.
+    /// </summary>
+    public static IReadOnlyList<string> SessionStatuses { get; } = ["active", "ended", "expired"];
+
+    /// <summary>
+    /// <c>session.status</c> of <see cref="IdentityAgentsClient.IntrospectSessionAsync"/> and of <see cref="IdentityAgentsClient.VerifyAsync"/>
+    /// with a <c>SessionToken</c>: a stored status or <c>not_found</c> (an unknown token and another merchant's token get the same answer).
+    /// </summary>
+    public static IReadOnlyList<string> SessionLookupStatuses { get; } = ["active", "ended", "expired", "not_found"];
+
+    /// <summary><c>endReason</c> of a session.</summary>
+    public static IReadOnlyList<string> SessionEndReasons { get; } =
+        ["logout", "mandate_revoked", "subject_erased", "expired", "idle_timeout", "ended_by_merchant"];
+
+    /// <summary><c>EndReason</c> you can send to <see cref="IdentityAgentsClient.EndSessionAsync"/> (the others are written by Lunixi).</summary>
+    public static IReadOnlyList<string> SessionRequestedEndReasons { get; } = ["logout", "ended_by_merchant"];
+
+    /// <summary>
+    /// <c>session.binding</c>: whether the agent that signed the call opened the session. Present only when the call carried an agent
+    /// proof and the session was found.
+    /// </summary>
+    public static IReadOnlyList<string> SessionBindings { get; } = ["matched", "issuer_mismatch", "key_mismatch", "proof_failed", "proof_missing"];
 
     /// <summary>
     /// Why a confirmation did not verify: <c>details.reason</c> of 400 <see cref="IdentityAgentErrorCodes.MandateConfirmationInvalid"/>
@@ -107,18 +211,21 @@ public static class IdentityAgentValues
         "signature_content_digest_mismatch",
     ];
 
-    /// <summary>Version of the action catalog below (<c>actionCatalogVersion</c> of a mandate with actions).</summary>
-    public const int ActionCatalogVersion = 1;
+    /// <summary>
+    /// Version of the action catalog below (<c>actionCatalogVersion</c> of a mandate). Version 2 added the <c>auth</c> family and the
+    /// <c>access</c> nature; a mandate created before version 2 cannot open agent sessions (<c>catalog_version_unsupported</c>).
+    /// </summary>
+    public const int ActionCatalogVersion = 2;
 
     /// <summary>Product families of the action catalog: the part of an action code before the dot.</summary>
     public static IReadOnlyList<string> ActionFamilies { get; } =
     [
         "account", "transfer", "payee", "card", "payment", "wallet", "loan", "investment", "insurance", "open_banking", "commercial",
-        "profile", "support",
+        "profile", "support", "auth",
     ];
 
     /// <summary>
-    /// Action codes of catalog version 1 (<c>&lt;family&gt;.&lt;type&gt;</c>) for <c>Action</c> of <c>agents.verify</c> and
+    /// Action codes of catalog version 2 (<c>&lt;family&gt;.&lt;type&gt;</c>) for <c>Action</c> of <c>agents.verify</c> and
     /// <c>actions[].code</c> of a mandate. The list is not closed: a well-formed code outside it and <c>custom:&lt;name&gt;</c> are
     /// accepted too (see <see cref="IsActionCode"/>).
     /// </summary>
@@ -145,10 +252,11 @@ public static class IdentityAgentValues
         "commercial.supplier_payment", "commercial.payroll_payment",
         "profile.contact_change", "profile.credential_change", "profile.limit_setting_change", "profile.notification_change",
         "support.ticket_create", "support.dispute_create", "support.document_request",
+        "auth.login", "auth.token_refresh", "auth.logout", "auth.signup", "auth.password_reset", "auth.session_list",
     ];
 
     /// <summary><c>actions[].attributes.nature</c> of an action outside the catalog.</summary>
-    public static IReadOnlyList<string> ActionNatures { get; } = ["money_movement", "commitment", "setting_change", "data_read"];
+    public static IReadOnlyList<string> ActionNatures { get; } = ["money_movement", "commitment", "setting_change", "data_read", "access"];
 
     /// <summary><c>actions[].attributes.limitForms</c> of an action outside the catalog.</summary>
     public static IReadOnlyList<string> ActionLimitForms { get; } = ["amount", "count", "data_scope", "allow_list"];
@@ -204,6 +312,11 @@ public static class IdentityAgentErrorCodes
     public const string MandateConfirmationInvalid = "identity.agent_mandate.confirmation_invalid";
     /// <summary>409: the reservation is not open (committed, released or expired); no challenge is issued.</summary>
     public const string ReservationNotOpen = "identity.agent_mandate.reservation_not_open";
+    /// <summary>
+    /// 404: the reservation has no transaction receipt (not committed, or committed before receipts existed);
+    /// <see cref="IdentityAgentsClient.GetReservationReceiptAsync"/>.
+    /// </summary>
+    public const string ReceiptNotFound = "identity.agent_mandate.receipt_not_found";
     /// <summary>400: the cursor of <c>AgentMandates.ListAsync</c> / <c>ListReservationsAsync</c> is invalid.</summary>
     public const string MandateInvalidCursor = "identity.agent_mandate.invalid_cursor";
     /// <summary>400: the <c>status</c> filter of <c>AgentMandates.ListAsync</c> / <c>ListReservationsAsync</c> is invalid.</summary>
@@ -226,6 +339,46 @@ public static class IdentityAgentErrorCodes
     public const string VerificationInvalidCursor = "identity.agent_verification.invalid_cursor";
     /// <summary>404: the verification does not exist or belongs to another merchant.</summary>
     public const string VerificationNotFound = "identity.agent_verification.not_found";
+    /// <summary>400: the agent session request is invalid.</summary>
+    public const string SessionInvalidInput = "identity.agent_session.invalid_input";
+    /// <summary>400: the agent session request body could not be read.</summary>
+    public const string SessionInvalidPayload = "identity.agent_session.invalid_payload";
+    /// <summary>400: the session token is malformed (the token is never echoed).</summary>
+    public const string SessionInvalidToken = "identity.agent_session.invalid_token";
+    /// <summary>404: the agent session does not exist or belongs to another merchant.</summary>
+    public const string SessionNotFound = "identity.agent_session.not_found";
+    /// <summary>503: agent sessions are temporarily unavailable; retry.</summary>
+    public const string SessionUnavailable = "identity.agent_session.unavailable";
+    /// <summary>400: the cursor of <see cref="IdentityAgentMandatesClient.ListSessionsAsync"/> is invalid.</summary>
+    public const string SessionInvalidCursor = "identity.agent_session.invalid_cursor";
+    /// <summary>400: the <c>status</c> filter of <see cref="IdentityAgentMandatesClient.ListSessionsAsync"/> is invalid.</summary>
+    public const string SessionInvalidStatusFilter = "identity.agent_session.invalid_status_filter";
+    /// <summary>400: the delegated mandate breaks a delegation rule (<c>details.field</c>, <c>details.reason</c>).</summary>
+    public const string MandateDelegationRefused = "identity.agent_mandate.delegation_refused";
+    /// <summary>400: the emergency stop request is invalid (<c>reason</c> is required when turning it on).</summary>
+    public const string PolicyInvalidInput = "identity.agent_policy.invalid_input";
+    /// <summary>400: the issuer or key id of <see cref="IdentityAgentsClient.GetIssuerHistoryAsync"/> is invalid.</summary>
+    public const string HistoryInvalidInput = "identity.agent_history.invalid_input";
+    /// <summary>404: the agent publisher is not registered for your account.</summary>
+    public const string HistoryIssuerNotFound = "identity.agent_history.issuer_not_found";
+    /// <summary>400: a publisher registry request (issuer id, directory id) is invalid.</summary>
+    public const string RegistryInvalidInput = "identity.agent_registry.invalid_input";
+    /// <summary>400: the agent endpoint domain is invalid (<c>details.reason</c>).</summary>
+    public const string EndpointDomainInvalidInput = "identity.agent_endpoint_domain.invalid_input";
+    /// <summary>409: the account already has the most agent endpoint domains (50).</summary>
+    public const string EndpointDomainLimitReached = "identity.agent_endpoint_domain.limit_reached";
+    /// <summary>404: the agent endpoint domain does not exist or belongs to another merchant.</summary>
+    public const string EndpointDomainNotFound = "identity.agent_endpoint_domain.not_found";
+    /// <summary>400: the publisher directory id is invalid.</summary>
+    public const string PublisherDirectoryInvalidInput = "identity.agent_publisher_directory.invalid_input";
+    /// <summary>404: the publisher directory entry does not exist.</summary>
+    public const string PublisherDirectoryNotFound = "identity.agent_publisher_directory.not_found";
+    /// <summary>404: the publisher directory entry is not enabled for your account.</summary>
+    public const string PublisherDirectoryNotEnabled = "identity.agent_publisher_directory.not_enabled";
+    /// <summary>409: the publisher directory entry is suspended.</summary>
+    public const string PublisherDirectoryEntrySuspended = "identity.agent_publisher_directory.entry_suspended";
+    /// <summary>409: the same publisher is registered by hand for your account.</summary>
+    public const string PublisherDirectoryIssuerConflict = "identity.agent_publisher_directory.issuer_conflict";
 
     /// <summary>Every code, in the Node SDK's order.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -234,8 +387,12 @@ public static class IdentityAgentErrorCodes
         VerifySigningUnavailable, VerifyIdempotencyUnavailable, VerifyConsumptionUncertain, VerifyMerchantDomainsUnavailable,
         VerifyReservationUncertain, VerifyPolicyUnavailable, MandateInvalidInput, MandateNotFound, MandateIdempotencyConflict,
         MandateConfirmationInvalid, MandateInvalidCursor, MandateInvalidStatusFilter, ReservationNotFound, ReservationNotOpen,
-        ConfirmationKeyInvalidInput, ConfirmationKeyAlreadyRegistered, ConfirmationKeyRpIdNotRegistered, ConfirmationKeyNotFound,
+        ReceiptNotFound, ConfirmationKeyInvalidInput, ConfirmationKeyAlreadyRegistered, ConfirmationKeyRpIdNotRegistered, ConfirmationKeyNotFound,
         ConfirmationKeyInvalidCursor, ConfirmationKeyInvalidStatusFilter, VerificationInvalidFilter, VerificationInvalidCursor,
-        VerificationNotFound,
+        VerificationNotFound, SessionInvalidInput, SessionInvalidPayload, SessionInvalidToken, SessionNotFound, SessionUnavailable,
+        SessionInvalidCursor, SessionInvalidStatusFilter, MandateDelegationRefused, PolicyInvalidInput, HistoryInvalidInput,
+        HistoryIssuerNotFound, RegistryInvalidInput, EndpointDomainInvalidInput, EndpointDomainLimitReached, EndpointDomainNotFound,
+        PublisherDirectoryInvalidInput, PublisherDirectoryNotFound, PublisherDirectoryNotEnabled, PublisherDirectoryEntrySuspended,
+        PublisherDirectoryIssuerConflict,
     ];
 }
