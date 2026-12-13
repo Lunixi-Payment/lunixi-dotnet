@@ -25,7 +25,7 @@ public static class IdentityRoutes
     public static IReadOnlyList<string> AnalyzeFields { get; } =
     [
         "subjectType", "subjectId", "productContext", "integrationMode", "customer", "device",
-        "session", "source", "account", "metadata", "paymentId", "requestNonce",
+        "session", "source", "account", "metadata", "paymentId", "requestNonce", "telemetry",
     ];
 
     /// <summary>Longest <c>requestNonce</c> of the analysis the gateway accepts.</summary>

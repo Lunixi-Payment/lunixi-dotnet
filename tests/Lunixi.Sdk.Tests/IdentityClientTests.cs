@@ -42,8 +42,15 @@ public class IdentityClientTests
         var (client, requests) = RecordingClient.Create(_ => FakeHandler.Json("{\"success\":true,\"data\":{\"traceId\":\"tr_1\"}}"));
         using (client)
         {
-            await client.Identity.AnalyzeSyncAsync(new { paymentId = "pay_1", requestNonce = "nonce-fixture-1" });
-            Assert.Equal("nonce-fixture-1", (string)JsonNode.Parse(Assert.Single(requests).Body!)!["requestNonce"]!);
+            await client.Identity.AnalyzeSyncAsync(new
+            {
+                paymentId = "pay_1",
+                requestNonce = "nonce-fixture-1",
+                telemetry = new { agentSignals = new { schemaVersion = 1 } },
+            });
+            var sent = JsonNode.Parse(Assert.Single(requests).Body!)!;
+            Assert.Equal("nonce-fixture-1", (string)sent["requestNonce"]!);
+            Assert.Equal(1, (int)sent["telemetry"]!["agentSignals"]!["schemaVersion"]!);
 
             foreach (var nonce in new object[] { "", "   ", new string('n', 201), 42 })
             {
