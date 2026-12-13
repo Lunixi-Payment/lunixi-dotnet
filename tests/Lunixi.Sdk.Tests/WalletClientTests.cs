@@ -168,8 +168,14 @@ public class WalletClientTests
         {
             var quote = await client.Wallet.Fees.QuoteAsync(new
             {
-                programId = "pr_1", operationType = WalletFeeOperationTypes.W2IbanWithdraw, currency = "TRY", amount = "50000",
-                endUserId = "eu_1", rail = WalletFeeRails.Fast, recipientType = WalletFeeRecipientTypes.Personal, merchantEndUserId = "biz_1",
+                programId = "pr_1",
+                operationType = WalletFeeOperationTypes.W2IbanWithdraw,
+                currency = "TRY",
+                amount = "50000",
+                endUserId = "eu_1",
+                rail = WalletFeeRails.Fast,
+                recipientType = WalletFeeRecipientTypes.Personal,
+                merchantEndUserId = "biz_1",
             });
             var token = quote.GetProperty("feeQuoteToken").GetString();
             var iban = new { endUserId = "eu_1", sourceWalletAccountId = "wa_1", beneficiaryName = "Ada", iban = "TR330006100519786457841326", amount = "50000", currency = "TRY", feeQuoteToken = token };
@@ -190,8 +196,13 @@ public class WalletClientTests
         {
             await client.Wallet.Fees.QuoteAsync(new
             {
-                programId = "pr_1", operationType = WalletFeeOperationTypes.CardAuth, currency = "TRY", amount = "50000",
-                merchantCode = "5411", spendRegion = WalletFeeSpendRegions.International, cardEntryMode = WalletFeeCardEntryModes.Contactless,
+                programId = "pr_1",
+                operationType = WalletFeeOperationTypes.CardAuth,
+                currency = "TRY",
+                amount = "50000",
+                merchantCode = "5411",
+                spendRegion = WalletFeeSpendRegions.International,
+                cardEntryMode = WalletFeeCardEntryModes.Contactless,
             });
 
             Assert.Contains("\"operationType\":\"CARD_AUTH\"", requests[0].Body);
@@ -211,7 +222,10 @@ public class WalletClientTests
         {
             var quote = await client.Wallet.Fees.QuoteAsync(new
             {
-                programId = "pr_1", operationType = WalletFeeOperationTypes.TopupCard, currency = "TRY", amount = "300",
+                programId = "pr_1",
+                operationType = WalletFeeOperationTypes.TopupCard,
+                currency = "TRY",
+                amount = "300",
             });
 
             Assert.True(quote.GetProperty("amountTooLow").GetBoolean());
