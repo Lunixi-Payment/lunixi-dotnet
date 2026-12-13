@@ -43,7 +43,8 @@ public static class WalletPortalRoutes
         ("easyAddressResolutionId", UuidRule), ("sourceWalletAccountId", UuidRule),
         ("destinationWalletNo", new() { Pattern = new Regex("^[0-9]{10}\\z", RegexOptions.CultureInvariant) }),
         ("destinationPhone", new() { Pattern = new Regex("^[+0-9 ()-]{8,20}\\z", RegexOptions.CultureInvariant) }),
-        ("currency", CurrencyRule), ("paymentPurpose", Text(64)), ("scheduleVersionId", Text(64)), ("locale", Text(8)));
+        ("currency", CurrencyRule), ("paymentPurpose", Text(64)), ("scheduleVersionId", Text(64)),
+        ("feeQuoteToken", Text(2048)), ("locale", Text(8)));
 
     /// <summary>Every route by name, in the Node table's order.</summary>
     public static IReadOnlyDictionary<string, LunixiRoute> All { get; } = Build();
@@ -118,7 +119,7 @@ public static class WalletPortalRoutes
             ["quoteW2W"] = Post("/me/transfers/w2w/quote").WithRequired("sourceWalletAccountId", "amount", "currency")
                 .WithOptional("easyAddressResolutionId", "destinationWalletNo", "destinationPhone", "paymentPurpose"),
             ["initiateW2W"] = Post("/me/transfers/w2w").Keyed().WithRequired("sourceWalletAccountId", "amount", "currency")
-                .WithOptional("easyAddressResolutionId", "destinationWalletNo", "destinationPhone", "paymentPurpose", "scheduleVersionId", "locale"),
+                .WithOptional("easyAddressResolutionId", "destinationWalletNo", "destinationPhone", "paymentPurpose", "scheduleVersionId", "feeQuoteToken", "locale"),
             ["completeW2W"] = Post("/me/transfers/w2w/:operationId/complete").Keyed().WithRequired("integrityHash", "nonce").WithOptional("otpCode", "trustedActionToken"),
 
             // Step-up of a money operation: wallet password + a code bound to the operation → a single-use trustedActionToken.

@@ -231,6 +231,44 @@ await lunixi.Wallet.Transfers.CompleteW2WAsync(started.GetProperty("operationId"
 
 `lunixi.Wallet` covers the wallet's merchant routes through sub-clients: `Programs`, `EndUsers`, `Wallets`, `Deposits`, `Corporate`, `Fees`, `Transfers`, `Withdrawals`, `Operations`, `Topups`, `Payments`, `Qr` and `BulkPayouts`, plus `PingAsync`. Every call is signed, reads included. Each call is checked against `WalletRoutes` (method, path, key rule, body and query fields) before anything is sent: an unknown field or filter, a missing required field, an amount that is not a minor-unit digit string (`"12550"` is 125.50 TRY; numbers and decimals are refused, never rounded) or a missing `Idempotency-Key` on a route that requires one throws `LunixiConfigurationException`. Money moves in two steps: `Initiate…` reserves the limit and returns `operationId`, `integrityHash` and `nonce`; `Complete…` commits it and puts `operationId` into the body itself. Methods return the envelope's `data` as a `JsonElement`; lists return `LunixiPage` (`Items`, `HasMore`, `NextCursor`) and `IterateAsync` walks every page. `Qr.ImageAsync(qrId, WalletQrImageFormats.Png, 8)` returns the image as `LunixiBinaryResponse`.
 
+### Fee rules
+
+Fee rules: quote with the customer (`endUserId`, and `rail` / `recipientType` / `merchantEndUserId` when the rule depends on them) and show the fee with its reason: `appliedRuleName` (the name you gave the rule in the panel, customer-facing), `resultKind` and the remaining free allowance (`allowance`: `unit`, `period`, `limit`, `remaining`). Send the quote's `feeQuoteToken` back when starting the operation: if the fee changed before the customer confirmed (a rule or schedule changed, the allowance was used, or the token is older than 10 minutes), the gateway refuses the start (400 `WALLET_VALIDATION` "… re-quote required", or `WALLET_INTEGRITY_INVALID` for an altered token) and no money moves. Quote again, show the new fee and ask the customer to confirm again with a new key; never retry silently. Operations carry `initiationChannel`, `feeRuleName` and `feeResultKind`.
+
+Card spending quote (`operationType` `CARD_AUTH`): send the optional `merchantCode` (the merchant's 4-digit category code), `spendRegion` (`DOMESTIC`, `INTERNATIONAL`) and `cardEntryMode` (`CONTACTLESS`, `CHIP`, `ECOMMERCE`, `OTHER`) to get the fee a real card spend would be charged. A field you leave out counts as not provided with the spend: a fee rule that looks at it does not apply. With any other `operationType` the gateway refuses these fields (400 `WALLET_VALIDATION`). Values: `WalletFeeSpendRegions`, `WalletFeeCardEntryModes`.
+
+Card top-up quote (`operationType` `TOPUP_CARD`): the card is charged the amount, and the fee and its tax come out of the money added to the wallet. When fee + tax is not less than the amount the quote carries `amountTooLow: true`, and starting that top-up is refused before the card is charged (422 `WALLET_TOPUP_AMOUNT_TOO_LOW`, `WalletFeeErrorCodes.TopupAmountTooLow`): ask the customer for a higher amount. `amountTooLow` is `false` for every other movement; a gateway that does not send it yet means `false`.
+
+```csharp
+var quote = await lunixi.Wallet.Fees.QuoteAsync(new
+{
+    programId, operationType = WalletFeeOperationTypes.W2IbanWithdraw, currency = "TRY", amount = "50000",
+    endUserId, rail = WalletFeeRails.Fast,
+});
+// show feeAmount + taxTotal, appliedRuleName, allowance
+try
+{
+    await lunixi.Wallet.Transfers.InitiateW2IbanAsync(new
+    {
+        endUserId, sourceWalletAccountId, beneficiaryName, iban, amount = "50000", currency = "TRY",
+        feeQuoteToken = quote.GetProperty("feeQuoteToken").GetString(),
+    }, initKey);
+}
+catch (LunixiApiException e) when (WalletFeeErrorCodes.IsRequoteRequired(e))
+{
+    // the fee changed: quote again, show the new fee, ask again (new key)
+}
+
+// what a card spend would cost (card spending only)
+var cardQuote = await lunixi.Wallet.Fees.QuoteAsync(new
+{
+    programId, operationType = WalletFeeOperationTypes.CardAuth, currency = "TRY", amount = "50000", endUserId,
+    merchantCode = "5411", spendRegion = WalletFeeSpendRegions.International,
+    cardEntryMode = WalletFeeCardEntryModes.Contactless,
+});
+```
+
+
 ### Wallet customer session and portal
 
 An end user created with `customerContact: { email }` (with `externalCustomerId` and `accountType` PERSONAL) can be signed in by your server without a wallet password on first activation; the code goes to the pinned contact over the channel the platform picks.

@@ -242,6 +242,43 @@ await lunixi.Wallet.Transfers.CompleteW2WAsync(started.GetProperty("operationId"
 
 `lunixi.Wallet` cüzdanın üye işyeri rotalarını alt istemcilerle kapsar: `Programs`, `EndUsers`, `Wallets`, `Deposits`, `Corporate`, `Fees`, `Transfers`, `Withdrawals`, `Operations`, `Topups`, `Payments`, `Qr` ve `BulkPayouts`, ayrıca `PingAsync`. Okumalar dahil her çağrı imzalıdır. Her çağrı, hiçbir şey gönderilmeden önce `WalletRoutes` ile denetlenir (metot, yol, anahtar kuralı, gövde ve sorgu alanları): bilinmeyen alan veya filtre, eksik zorunlu alan, küçük birim rakam string'i olmayan tutar (`"12550"` = 125,50 TRY; sayılar ve ondalıklar reddedilir, asla yuvarlanmaz) ya da anahtar isteyen bir rotada eksik `Idempotency-Key` `LunixiConfigurationException` fırlatır. Para iki adımda hareket eder: `Initiate…` limiti ayırır ve `operationId`, `integrityHash` ve `nonce` döndürür; `Complete…` kesinleştirir ve `operationId` değerini gövdeye kendisi ekler. Metotlar zarfın `data` alanını `JsonElement` olarak döndürür; listeler `LunixiPage` (`Items`, `HasMore`, `NextCursor`) döndürür, `IterateAsync` her sayfayı dolaşır. `Qr.ImageAsync(qrId, WalletQrImageFormats.Png, 8)` görseli `LunixiBinaryResponse` olarak döndürür.
 
+### Ücret kuralları
+
+Ücret kuralları: teklifi müşteriyle alın (`endUserId`; kural bunlara bakıyorsa `rail` / `recipientType` / `merchantEndUserId`) ve ücreti nedeniyle gösterin: `appliedRuleName` (kurala panelde verdiğiniz ad, müşteriye dönük metin), `resultKind` ve kalan ücretsiz hak (`allowance`: `unit`, `period`, `limit`, `remaining`). İşlemi başlatırken teklifteki `feeQuoteToken` değerini geri gönderin: müşteri onaylamadan önce ücret değiştiyse (kural ya da tarife değişti, hak kullanıldı ya da belge 10 dakikadan eski) gateway başlatmayı reddeder (400 `WALLET_VALIDATION` "… re-quote required"; değiştirilmiş belgede `WALLET_INTEGRITY_INVALID`) ve para hareket etmez. Yeniden teklif alın, yeni ücreti gösterin ve müşteriden yeni anahtarla yeniden onay isteyin; sessizce yeniden denemeyin. İşlemler `initiationChannel`, `feeRuleName` ve `feeResultKind` taşır.
+
+Kart harcaması teklifi (`operationType` `CARD_AUTH`): gerçek bir kart harcamasında alınacak ücreti görmek için isteğe bağlı `merchantCode` (işyeri kodu, 4 rakam), `spendRegion` (`DOMESTIC`, `INTERNATIONAL`) ve `cardEntryMode` (`CONTACTLESS`, `CHIP`, `ECOMMERCE`, `OTHER`) alanlarını gönderin. Göndermediğiniz alan harcamada bilgi gelmemiş sayılır: o alana bakan ücret kuralı uygulanmaz. Başka bir `operationType` ile gateway bu alanları reddeder (400 `WALLET_VALIDATION`). Değerler: `WalletFeeSpendRegions`, `WalletFeeCardEntryModes`.
+
+Kartla yükleme teklifi (`operationType` `TOPUP_CARD`): karttan yükleme tutarı çekilir, ücret ve vergisi cüzdana geçen tutardan düşer. Ücret + vergi tutardan küçük değilse teklif `amountTooLow: true` taşır ve bu tutarla yükleme, kart çekilmeden reddedilir (422 `WALLET_TOPUP_AMOUNT_TOO_LOW`, `WalletFeeErrorCodes.TopupAmountTooLow`): müşteriden daha yüksek bir tutar isteyin. Diğer hareketlerde `amountTooLow` her zaman `false` olur; alanı henüz göndermeyen gateway için `false` sayın.
+
+```csharp
+var quote = await lunixi.Wallet.Fees.QuoteAsync(new
+{
+    programId, operationType = WalletFeeOperationTypes.W2IbanWithdraw, currency = "TRY", amount = "50000",
+    endUserId, rail = WalletFeeRails.Fast,
+});
+try
+{
+    await lunixi.Wallet.Transfers.InitiateW2IbanAsync(new
+    {
+        endUserId, sourceWalletAccountId, beneficiaryName, iban, amount = "50000", currency = "TRY",
+        feeQuoteToken = quote.GetProperty("feeQuoteToken").GetString(),
+    }, initKey);
+}
+catch (LunixiApiException e) when (WalletFeeErrorCodes.IsRequoteRequired(e))
+{
+    // ücret değişti: yeniden teklif, yeni ücreti göster, yeniden onay (yeni anahtar)
+}
+
+// bir kart harcamasının ücreti (yalnız kart harcaması)
+var cardQuote = await lunixi.Wallet.Fees.QuoteAsync(new
+{
+    programId, operationType = WalletFeeOperationTypes.CardAuth, currency = "TRY", amount = "50000", endUserId,
+    merchantCode = "5411", spendRegion = WalletFeeSpendRegions.International,
+    cardEntryMode = WalletFeeCardEntryModes.Contactless,
+});
+```
+
+
 ## Banka hesapları, transferler ve döviz
 
 ```csharp

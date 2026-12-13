@@ -154,7 +154,7 @@ public sealed class WalletPortalClient
     public Task<JsonElement> QuoteW2WAsync(object request, CancellationToken cancellationToken = default)
         => DataAsync("quoteW2W", null, null, request, null, cancellationToken);
 
-    /// <summary>Starts a transfer (the quote fields plus <c>scheduleVersionId?</c>, <c>locale?</c>). The key is required.</summary>
+    /// <summary>Starts a transfer (the quote fields plus <c>feeQuoteToken?</c> from the quote, <c>scheduleVersionId?</c>, <c>locale?</c>). The key is required.</summary>
     public Task<JsonElement> InitiateW2WAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
         => DataAsync("initiateW2W", null, null, request, idempotencyKey, cancellationToken);
 

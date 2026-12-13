@@ -245,7 +245,21 @@ public sealed class WalletFeesClient
     private readonly WalletInvoker invoker;
     internal WalletFeesClient(WalletInvoker invoker) => this.invoker = invoker;
 
-    /// <summary>The fee, tax and total charge an operation would cost: <c>{ programId, operationType, currency, amount, at? }</c>.</summary>
+    /// <summary>
+    /// The fee, tax and total charge an operation would cost: <c>{ programId, operationType, currency, amount, at?, endUserId?,
+    /// rail?, recipientType?, merchantEndUserId? }</c> (<see cref="WalletFeeOperationTypes"/>, <see cref="WalletFeeRails"/>), and
+    /// why: <c>appliedRuleKey</c>, <c>appliedRuleName</c>, <c>resultKind</c> (<see cref="WalletFeeResultKinds"/>),
+    /// <c>tariffFee</c>, <c>clamp</c>, <c>allowance</c>. With <c>endUserId</c> the answer carries a signed
+    /// <c>feeQuoteToken</c> to send back when starting the operation.
+    /// Card spending (<c>operationType</c> <c>CARD_AUTH</c>): the optional <c>merchantCode</c> (4 digits),
+    /// <c>spendRegion</c> (<see cref="WalletFeeSpendRegions"/>) and <c>cardEntryMode</c>
+    /// (<see cref="WalletFeeCardEntryModes"/>) give the fee a real card spend would be charged; a field left out
+    /// counts as not provided with the spend. With another <c>operationType</c> the gateway refuses them (400
+    /// <c>WALLET_VALIDATION</c>).
+    /// Card top-up (<c>TOPUP_CARD</c>): <c>amountTooLow</c> is <c>true</c> when fee + tax is not less than the amount;
+    /// starting that top-up is refused (422 <see cref="WalletFeeErrorCodes.TopupAmountTooLow"/>, the card is not
+    /// charged).
+    /// </summary>
     public Task<JsonElement> QuoteAsync(object request, CancellationToken cancellationToken = default)
         => invoker.DataAsync("quoteFees", null, request, null, null, cancellationToken);
 }
@@ -254,8 +268,9 @@ public sealed class WalletFeesClient
 /// Wallet-to-wallet and wallet-to-IBAN transfers (<c>/transfers</c>). Money moves in two steps: <c>Initiate…</c> reserves the
 /// limit and returns <c>{ operationId, integrityHash, nonce, otpRequired, … }</c>; <c>Complete…</c> with the same
 /// <c>integrityHash</c> and <c>nonce</c> (and the OTP when <c>otpRequired</c>) commits it. Quote first to show the fee and
-/// pass its <c>scheduleVersionId</c> to <c>Initiate…</c> to hold that fee. The complete calls put <c>operationId</c> into the
-/// body themselves.
+/// send its <c>feeQuoteToken</c> back to <c>Initiate…</c> to hold that fee (<c>scheduleVersionId</c> keeps working). If the
+/// fee changed before the customer confirmed, <c>Initiate…</c> is refused (<see cref="WalletFeeErrorCodes.IsRequoteRequired(LunixiApiException)"/>):
+/// quote again, show the new fee and ask again. The complete calls put <c>operationId</c> into the body themselves.
 /// </summary>
 public sealed class WalletTransfersClient
 {
@@ -266,7 +281,7 @@ public sealed class WalletTransfersClient
     public Task<JsonElement> QuoteW2WAsync(object request, CancellationToken cancellationToken = default)
         => invoker.DataAsync("quoteW2W", null, request, null, null, cancellationToken);
 
-    /// <summary>Starts a wallet-to-wallet transfer (the quote fields plus <c>scheduleVersionId?</c>, <c>otpDestination?</c>, <c>otpChannel?</c>, <c>locale?</c>).</summary>
+    /// <summary>Starts a wallet-to-wallet transfer (the quote fields plus <c>feeQuoteToken?</c>, <c>scheduleVersionId?</c>, <c>otpDestination?</c>, <c>otpChannel?</c>, <c>locale?</c>).</summary>
     public Task<JsonElement> InitiateW2WAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
         => invoker.DataAsync("initiateW2W", null, request, null, idempotencyKey, cancellationToken);
 
@@ -278,7 +293,7 @@ public sealed class WalletTransfersClient
     public Task<JsonElement> QuoteW2IbanAsync(object request, CancellationToken cancellationToken = default)
         => invoker.DataAsync("quoteW2Iban", null, request, null, null, cancellationToken);
 
-    /// <summary>Starts a transfer to an IBAN (the quote fields plus <c>scheduleVersionId?</c>, <c>otpDestination?</c>, <c>otpChannel?</c>, <c>locale?</c>).</summary>
+    /// <summary>Starts a transfer to an IBAN (the quote fields plus <c>feeQuoteToken?</c>, <c>scheduleVersionId?</c>, <c>otpDestination?</c>, <c>otpChannel?</c>, <c>locale?</c>).</summary>
     public Task<JsonElement> InitiateW2IbanAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
         => invoker.DataAsync("initiateW2Iban", null, request, null, idempotencyKey, cancellationToken);
 
@@ -297,7 +312,7 @@ public sealed class WalletWithdrawalsClient
     public Task<JsonElement> QuoteAsync(object request, CancellationToken cancellationToken = default)
         => invoker.DataAsync("quoteBankWithdrawal", null, request, null, null, cancellationToken);
 
-    /// <summary>Starts a withdrawal (the quote fields plus <c>scheduleVersionId?</c>, <c>otpDestination?</c>, <c>otpChannel?</c>, <c>locale?</c>).</summary>
+    /// <summary>Starts a withdrawal (the quote fields plus <c>feeQuoteToken?</c>, <c>scheduleVersionId?</c>, <c>otpDestination?</c>, <c>otpChannel?</c>, <c>locale?</c>).</summary>
     public Task<JsonElement> InitiateAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
         => invoker.DataAsync("initiateBankWithdrawal", null, request, null, idempotencyKey, cancellationToken);
 

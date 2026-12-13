@@ -159,4 +159,124 @@ public class WalletClientTests
         Assert.True(WalletRoutes.All["getQrImage"].Binary);
         Assert.Equal(new[] { "reason", "requesterPrincipal", "approverPrincipal" }, WalletRoutes.All["refundTopup"].Required);
     }
+
+    [Fact]
+    public async Task FeeQuoteTakesTheCustomerAndInitiateTakesTheSignedQuoteBack()
+    {
+        var (client, requests) = RecordingClient.Create(_ => FakeHandler.Json("{\"data\":{\"feeAmount\":\"250\",\"resultKind\":\"ALLOWANCE\",\"feeQuoteToken\":\"signed.quote\"}}"));
+        using (client)
+        {
+            var quote = await client.Wallet.Fees.QuoteAsync(new
+            {
+                programId = "pr_1", operationType = WalletFeeOperationTypes.W2IbanWithdraw, currency = "TRY", amount = "50000",
+                endUserId = "eu_1", rail = WalletFeeRails.Fast, recipientType = WalletFeeRecipientTypes.Personal, merchantEndUserId = "biz_1",
+            });
+            var token = quote.GetProperty("feeQuoteToken").GetString();
+            var iban = new { endUserId = "eu_1", sourceWalletAccountId = "wa_1", beneficiaryName = "Ada", iban = "TR330006100519786457841326", amount = "50000", currency = "TRY", feeQuoteToken = token };
+            await client.Wallet.Transfers.InitiateW2IbanAsync(iban, "w2iban-initiate-0001");
+            await client.Wallet.Withdrawals.InitiateAsync(iban, "withdraw-initiate-01");
+
+            Assert.Equal("{\"programId\":\"pr_1\",\"operationType\":\"W2IBAN_WITHDRAW\",\"currency\":\"TRY\",\"amount\":\"50000\",\"endUserId\":\"eu_1\",\"rail\":\"FAST\",\"recipientType\":\"PERSONAL\",\"merchantEndUserId\":\"biz_1\"}", requests[0].Body);
+            Assert.Contains("\"feeQuoteToken\":\"signed.quote\"", requests[1].Body);
+            Assert.Contains("\"feeQuoteToken\":\"signed.quote\"", requests[2].Body);
+        }
+    }
+
+    [Fact]
+    public async Task ACardSpendingQuoteCarriesTheMerchantCodeSpendRegionAndCardEntryMode()
+    {
+        var (client, requests) = RecordingClient.Create(_ => FakeHandler.Json("{\"data\":{\"feeAmount\":\"150\",\"taxTotal\":\"0\",\"totalCharge\":\"150\"}}"));
+        using (client)
+        {
+            await client.Wallet.Fees.QuoteAsync(new
+            {
+                programId = "pr_1", operationType = WalletFeeOperationTypes.CardAuth, currency = "TRY", amount = "50000",
+                merchantCode = "5411", spendRegion = WalletFeeSpendRegions.International, cardEntryMode = WalletFeeCardEntryModes.Contactless,
+            });
+
+            Assert.Contains("\"operationType\":\"CARD_AUTH\"", requests[0].Body);
+            Assert.Contains("\"merchantCode\":\"5411\"", requests[0].Body);
+            Assert.Contains("\"spendRegion\":\"INTERNATIONAL\"", requests[0].Body);
+            Assert.Contains("\"cardEntryMode\":\"CONTACTLESS\"", requests[0].Body);
+        }
+        Assert.Equal(new[] { "DOMESTIC", "INTERNATIONAL" }, WalletFeeSpendRegions.All);
+        Assert.Equal(new[] { "CONTACTLESS", "CHIP", "ECOMMERCE", "OTHER" }, WalletFeeCardEntryModes.All);
+    }
+
+    [Fact]
+    public async Task ACardTopUpQuoteFlagsAnAmountTheFeeWouldConsume()
+    {
+        var (client, _) = RecordingClient.Create(_ => FakeHandler.Json("{\"data\":{\"feeAmount\":\"500\",\"taxTotal\":\"0\",\"totalCharge\":\"500\",\"amountTooLow\":true}}"));
+        using (client)
+        {
+            var quote = await client.Wallet.Fees.QuoteAsync(new
+            {
+                programId = "pr_1", operationType = WalletFeeOperationTypes.TopupCard, currency = "TRY", amount = "300",
+            });
+
+            Assert.True(quote.GetProperty("amountTooLow").GetBoolean());
+        }
+        Assert.Equal("WALLET_TOPUP_AMOUNT_TOO_LOW", WalletFeeErrorCodes.TopupAmountTooLow);
+    }
+
+    [Fact]
+    public void FeeValuesFollowTheGateway()
+    {
+        Assert.Equal(15, WalletFeeOperationTypes.All.Count);
+        Assert.Contains("CARD_AUTH", WalletFeeOperationTypes.All);
+        Assert.Contains("CASHOUT_ATM", WalletFeeOperationTypes.All);
+        Assert.Contains("BULK_PAYOUT_IBAN", WalletFeeOperationTypes.All);
+        Assert.Contains("CRYPTO_TRANSFER", WalletFeeOperationTypes.All);
+        Assert.Contains("FEE_GOODWILL_CREDIT", WalletOperationTypes.All);
+        Assert.Equal(new[] { "NO_TARIFF", "TARIFF", "OWN_FEE", "DISCOUNT", "FREE", "ALLOWANCE" }, WalletFeeResultKinds.All);
+        Assert.Equal(new[] { "NO_FEE", "TARIFF", "OWN_FEE", "DISCOUNT", "FREE", "ALLOWANCE" }, WalletFeeReasons.All);
+        Assert.Equal(14, WalletInitiationChannels.All.Count);
+        Assert.Equal("WALLET_BULK_INSUFFICIENT_FUNDS", WalletFeeErrorCodes.BulkInsufficientFunds);
+    }
+
+    [Theory]
+    [InlineData("WALLET_VALIDATION", "quote expired: fee changed since quote — re-quote required", true)]
+    [InlineData("WALLET_VALIDATION", "quote expired: fee quote is no longer valid — re-quote required", true)]
+    [InlineData("WALLET_VALIDATION", "quote expired: fee schedule version changed since quote — re-quote required", true)]
+    [InlineData("WALLET_INTEGRITY_INVALID", "token invalid", true)]
+    [InlineData("WALLET_VALIDATION", "amount must be positive", false)]
+    [InlineData("WALLET_LIMIT_EXCEEDED", "quote expired: re-quote required", false)]
+    [InlineData(null, null, false)]
+    public void AChangedFeeAsksForANewQuote(string? code, string? message, bool expected)
+        => Assert.Equal(expected, WalletFeeErrorCodes.IsRequoteRequired(code, message));
+
+    [Fact]
+    public async Task ARequoteRefusalIsRecognisedFromTheException()
+    {
+        var (client, _) = RecordingClient.Create(_ => FakeHandler.Json(
+            "{\"code\":\"WALLET_VALIDATION\",\"message\":\"quote expired: fee changed since quote — re-quote required\"}", HttpStatusCode.BadRequest));
+        using (client)
+        {
+            var error = await Assert.ThrowsAnyAsync<LunixiApiException>(() => client.Wallet.Transfers.InitiateW2IbanAsync(
+                new { endUserId = "eu_1", sourceWalletAccountId = "wa_1", beneficiaryName = "Ada", iban = "TR330006100519786457841326", amount = "50000", currency = "TRY", feeQuoteToken = "signed.quote" },
+                "w2iban-initiate-0002"));
+            Assert.True(WalletFeeErrorCodes.IsRequoteRequired(error));
+        }
+    }
+
+    [Fact]
+    public async Task CardFeeStatusBulkShortfallAndFeeRefundPurpose()
+    {
+        Assert.Equal(new[] { "NONE", "RESERVED", "CHARGED", "RETURNED" }, WalletCardFeeStatuses.All);
+        Assert.Equal("CASHOUT_ATM", WalletFeeRefund.MovementOf("FEE_REFUND:CASHOUT_ATM"));
+        foreach (var purpose in new[] { null, "", "ORDER", "FEE_REFUND:", "FEE_REFUND:x y" })
+            Assert.Null(WalletFeeRefund.MovementOf(purpose));
+
+        var (client, _) = RecordingClient.Create(_ => FakeHandler.Json(
+            "{\"code\":\"WALLET_BULK_INSUFFICIENT_FUNDS\",\"message\":\"short\",\"details\":{\"requiredMinor\":\"150310\",\"availableMinor\":\"150000\",\"shortfallMinor\":\"310\",\"amountMinor\":\"150000\",\"feeTotalMinor\":\"300\",\"taxTotalMinor\":\"10\",\"currency\":\"TRY\"}}",
+            (HttpStatusCode)422));
+        using (client)
+        {
+            var error = await Assert.ThrowsAnyAsync<LunixiApiException>(() => client.Wallet.BulkPayouts.ApproveAsync("bp_1"));
+            Assert.Equal("WALLET_BULK_INSUFFICIENT_FUNDS", error.Code);
+            var details = error.Response!.Value.GetProperty("details");
+            Assert.Equal("310", details.GetProperty("shortfallMinor").GetString());
+            Assert.Equal(WalletFeeErrorCodes.BulkInsufficientFundsDetailFields, details.EnumerateObject().Select(p => p.Name));
+        }
+    }
 }

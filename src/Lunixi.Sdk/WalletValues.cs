@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
 namespace Lunixi;
 
 /// <summary><c>accountType</c> of a wallet end user.</summary>
@@ -9,6 +12,331 @@ public static class WalletAccountTypes
     public const string Business = "BUSINESS";
     /// <summary>Every account type.</summary>
     public static IReadOnlyList<string> All { get; } = [Personal, Business];
+}
+
+/// <summary>Movements a fee can be defined for: <c>operationType</c> of <c>Fees.QuoteAsync</c> (15). Card spending (<c>CARD_AUTH</c>) is charged on the authorisation.</summary>
+public static class WalletFeeOperationTypes
+{
+    /// <summary><c>W2W_TRANSFER</c></summary>
+    public const string W2WTransfer = "W2W_TRANSFER";
+    /// <summary><c>W2IBAN_WITHDRAW</c></summary>
+    public const string W2IbanWithdraw = "W2IBAN_WITHDRAW";
+    /// <summary><c>WITHDRAW_BANK</c></summary>
+    public const string WithdrawBank = "WITHDRAW_BANK";
+    /// <summary><c>TOPUP_CARD</c></summary>
+    public const string TopupCard = "TOPUP_CARD";
+    /// <summary><c>TOPUP_AGENT</c></summary>
+    public const string TopupAgent = "TOPUP_AGENT";
+    /// <summary><c>PAYMENT_BUY</c></summary>
+    public const string PaymentBuy = "PAYMENT_BUY";
+    /// <summary><c>BILL_PAY</c></summary>
+    public const string BillPay = "BILL_PAY";
+    /// <summary><c>CASHOUT_ATM</c></summary>
+    public const string CashoutAtm = "CASHOUT_ATM";
+    /// <summary><c>CASHOUT_QR</c></summary>
+    public const string CashoutQr = "CASHOUT_QR";
+    /// <summary><c>TOPUP_TRANSFER</c></summary>
+    public const string TopupTransfer = "TOPUP_TRANSFER";
+    /// <summary><c>BULK_PAYOUT_WALLET</c></summary>
+    public const string BulkPayoutWallet = "BULK_PAYOUT_WALLET";
+    /// <summary><c>BULK_PAYOUT_IBAN</c></summary>
+    public const string BulkPayoutIban = "BULK_PAYOUT_IBAN";
+    /// <summary><c>CRYPTO_SWAP</c></summary>
+    public const string CryptoSwap = "CRYPTO_SWAP";
+    /// <summary><c>CRYPTO_TRANSFER</c></summary>
+    public const string CryptoTransfer = "CRYPTO_TRANSFER";
+    /// <summary><c>CARD_AUTH</c></summary>
+    public const string CardAuth = "CARD_AUTH";
+    /// <summary>Every value.</summary>
+    public static IReadOnlyList<string> All { get; } = [W2WTransfer, W2IbanWithdraw, WithdrawBank, TopupCard, TopupAgent, PaymentBuy, BillPay, CashoutAtm, CashoutQr, TopupTransfer, BulkPayoutWallet, BulkPayoutIban, CryptoSwap, CryptoTransfer, CardAuth];
+}
+
+/// <summary><c>operationType</c> of an operation.</summary>
+public static class WalletOperationTypes
+{
+    /// <summary><c>W2W_TRANSFER</c></summary>
+    public const string W2WTransfer = "W2W_TRANSFER";
+    /// <summary><c>W2IBAN_WITHDRAW</c></summary>
+    public const string W2IbanWithdraw = "W2IBAN_WITHDRAW";
+    /// <summary><c>WITHDRAW_BANK</c></summary>
+    public const string WithdrawBank = "WITHDRAW_BANK";
+    /// <summary><c>TOPUP_CARD</c></summary>
+    public const string TopupCard = "TOPUP_CARD";
+    /// <summary><c>TOPUP_TRANSFER</c></summary>
+    public const string TopupTransfer = "TOPUP_TRANSFER";
+    /// <summary><c>TOPUP_AGENT</c></summary>
+    public const string TopupAgent = "TOPUP_AGENT";
+    /// <summary><c>TOPUP_REFUND</c></summary>
+    public const string TopupRefund = "TOPUP_REFUND";
+    /// <summary><c>PAYMENT_BUY</c></summary>
+    public const string PaymentBuy = "PAYMENT_BUY";
+    /// <summary><c>REFUND_CREDIT</c></summary>
+    public const string RefundCredit = "REFUND_CREDIT";
+    /// <summary><c>CASHOUT_ATM</c></summary>
+    public const string CashoutAtm = "CASHOUT_ATM";
+    /// <summary><c>CASHOUT_QR</c></summary>
+    public const string CashoutQr = "CASHOUT_QR";
+    /// <summary><c>BILL_PAY</c></summary>
+    public const string BillPay = "BILL_PAY";
+    /// <summary><c>CRYPTO_SWAP</c></summary>
+    public const string CryptoSwap = "CRYPTO_SWAP";
+    /// <summary><c>CARD_AUTH</c></summary>
+    public const string CardAuth = "CARD_AUTH";
+    /// <summary><c>FEE_GOODWILL_CREDIT</c></summary>
+    public const string FeeGoodwillCredit = "FEE_GOODWILL_CREDIT";
+    /// <summary>Every value.</summary>
+    public static IReadOnlyList<string> All { get; } = [W2WTransfer, W2IbanWithdraw, WithdrawBank, TopupCard, TopupTransfer, TopupAgent, TopupRefund, PaymentBuy, RefundCredit, CashoutAtm, CashoutQr, BillPay, CryptoSwap, CardAuth, FeeGoodwillCredit];
+}
+
+/// <summary><c>resultKind</c> of a fee quote and <c>feeResultKind</c> of an operation.</summary>
+public static class WalletFeeResultKinds
+{
+    /// <summary><c>NO_TARIFF</c></summary>
+    public const string NoTariff = "NO_TARIFF";
+    /// <summary><c>TARIFF</c></summary>
+    public const string Tariff = "TARIFF";
+    /// <summary><c>OWN_FEE</c></summary>
+    public const string OwnFee = "OWN_FEE";
+    /// <summary><c>DISCOUNT</c></summary>
+    public const string Discount = "DISCOUNT";
+    /// <summary><c>FREE</c></summary>
+    public const string Free = "FREE";
+    /// <summary><c>ALLOWANCE</c></summary>
+    public const string Allowance = "ALLOWANCE";
+    /// <summary>Every value.</summary>
+    public static IReadOnlyList<string> All { get; } = [NoTariff, Tariff, OwnFee, Discount, Free, Allowance];
+}
+
+/// <summary><c>feeReason</c> the customer portal returns (no internal rule key).</summary>
+public static class WalletFeeReasons
+{
+    /// <summary><c>NO_FEE</c></summary>
+    public const string NoFee = "NO_FEE";
+    /// <summary><c>TARIFF</c></summary>
+    public const string Tariff = "TARIFF";
+    /// <summary><c>OWN_FEE</c></summary>
+    public const string OwnFee = "OWN_FEE";
+    /// <summary><c>DISCOUNT</c></summary>
+    public const string Discount = "DISCOUNT";
+    /// <summary><c>FREE</c></summary>
+    public const string Free = "FREE";
+    /// <summary><c>ALLOWANCE</c></summary>
+    public const string Allowance = "ALLOWANCE";
+    /// <summary>Every value.</summary>
+    public static IReadOnlyList<string> All { get; } = [NoFee, Tariff, OwnFee, Discount, Free, Allowance];
+}
+
+/// <summary><c>rail</c> of a fee quote (IBAN transfer / bank withdrawal).</summary>
+public static class WalletFeeRails
+{
+    /// <summary><c>FAST</c></summary>
+    public const string Fast = "FAST";
+    /// <summary><c>EFT</c></summary>
+    public const string Eft = "EFT";
+    /// <summary><c>HAVALE</c></summary>
+    public const string Havale = "HAVALE";
+    /// <summary>Every value.</summary>
+    public static IReadOnlyList<string> All { get; } = [Fast, Eft, Havale];
+}
+
+/// <summary><c>recipientType</c> of a fee quote (wallet-to-wallet transfer).</summary>
+public static class WalletFeeRecipientTypes
+{
+    /// <summary><c>PERSONAL</c></summary>
+    public const string Personal = "PERSONAL";
+    /// <summary><c>BUSINESS</c></summary>
+    public const string Business = "BUSINESS";
+    /// <summary>Every value.</summary>
+    public static IReadOnlyList<string> All { get; } = [Personal, Business];
+}
+
+/// <summary><c>spendRegion</c> of a card spending (<c>CARD_AUTH</c>) fee quote.</summary>
+public static class WalletFeeSpendRegions
+{
+    /// <summary><c>DOMESTIC</c></summary>
+    public const string Domestic = "DOMESTIC";
+    /// <summary><c>INTERNATIONAL</c></summary>
+    public const string International = "INTERNATIONAL";
+    /// <summary>Every value.</summary>
+    public static IReadOnlyList<string> All { get; } = [Domestic, International];
+}
+
+/// <summary><c>cardEntryMode</c> of a card spending (<c>CARD_AUTH</c>) fee quote: how the card was used.</summary>
+public static class WalletFeeCardEntryModes
+{
+    /// <summary><c>CONTACTLESS</c></summary>
+    public const string Contactless = "CONTACTLESS";
+    /// <summary><c>CHIP</c></summary>
+    public const string Chip = "CHIP";
+    /// <summary><c>ECOMMERCE</c></summary>
+    public const string Ecommerce = "ECOMMERCE";
+    /// <summary><c>OTHER</c></summary>
+    public const string Other = "OTHER";
+    /// <summary>Every value.</summary>
+    public static IReadOnlyList<string> All { get; } = [Contactless, Chip, Ecommerce, Other];
+}
+
+/// <summary><c>clamp</c> of a fee quote: raised to the minimum or cut to the maximum.</summary>
+public static class WalletFeeClamps
+{
+    /// <summary><c>MIN</c></summary>
+    public const string Min = "MIN";
+    /// <summary><c>MAX</c></summary>
+    public const string Max = "MAX";
+    /// <summary>Every value.</summary>
+    public static IReadOnlyList<string> All { get; } = [Min, Max];
+}
+
+/// <summary>Unit of a free allowance: movements or a minor-unit amount.</summary>
+public static class WalletFeeAllowanceUnits
+{
+    /// <summary><c>COUNT</c></summary>
+    public const string Count = "COUNT";
+    /// <summary><c>AMOUNT</c></summary>
+    public const string Amount = "AMOUNT";
+    /// <summary>Every value.</summary>
+    public static IReadOnlyList<string> All { get; } = [Count, Amount];
+}
+
+/// <summary>Period of a free allowance.</summary>
+public static class WalletFeeAllowancePeriods
+{
+    /// <summary><c>DAY</c></summary>
+    public const string Day = "DAY";
+    /// <summary><c>WEEK</c></summary>
+    public const string Week = "WEEK";
+    /// <summary><c>MONTH</c></summary>
+    public const string Month = "MONTH";
+    /// <summary><c>YEAR</c></summary>
+    public const string Year = "YEAR";
+    /// <summary><c>LIFETIME</c></summary>
+    public const string Lifetime = "LIFETIME";
+    /// <summary>Every value.</summary>
+    public static IReadOnlyList<string> All { get; } = [Day, Week, Month, Year, Lifetime];
+}
+
+/// <summary><c>initiationChannel</c> of an operation: where it was started (set by the gateway).</summary>
+public static class WalletInitiationChannels
+{
+    /// <summary><c>APP</c></summary>
+    public const string App = "APP";
+    /// <summary><c>API</c></summary>
+    public const string Api = "API";
+    /// <summary><c>PANEL</c></summary>
+    public const string Panel = "PANEL";
+    /// <summary><c>QR_MERCHANT</c></summary>
+    public const string QrMerchant = "QR_MERCHANT";
+    /// <summary><c>QR_P2P</c></summary>
+    public const string QrP2P = "QR_P2P";
+    /// <summary><c>TERMINAL</c></summary>
+    public const string Terminal = "TERMINAL";
+    /// <summary><c>CPM</c></summary>
+    public const string Cpm = "CPM";
+    /// <summary><c>INVOICE</c></summary>
+    public const string Invoice = "INVOICE";
+    /// <summary><c>AGENT</c></summary>
+    public const string Agent = "AGENT";
+    /// <summary><c>ATM</c></summary>
+    public const string Atm = "ATM";
+    /// <summary><c>CARD_NETWORK</c></summary>
+    public const string CardNetwork = "CARD_NETWORK";
+    /// <summary><c>BANK_INBOUND</c></summary>
+    public const string BankInbound = "BANK_INBOUND";
+    /// <summary><c>BULK</c></summary>
+    public const string Bulk = "BULK";
+    /// <summary><c>SYSTEM</c></summary>
+    public const string System = "SYSTEM";
+    /// <summary>Every value.</summary>
+    public static IReadOnlyList<string> All { get; } = [App, Api, Panel, QrMerchant, QrP2P, Terminal, Cpm, Invoice, Agent, Atm, CardNetwork, BankInbound, Bulk, System];
+}
+
+/// <summary>
+/// <c>feeStatus</c> of a card spend (portal card movements): <c>NONE</c> no fee; <c>RESERVED</c> the authorisation is open,
+/// the reserved fee is shown; <c>CHARGED</c> the spend cleared, the fee taken is shown; <c>RETURNED</c> declined, reversed
+/// or expired: the reserved fee is shown and <c>totalCharge</c> is "0".
+/// </summary>
+public static class WalletCardFeeStatuses
+{
+    /// <summary><c>NONE</c></summary>
+    public const string None = "NONE";
+    /// <summary><c>RESERVED</c></summary>
+    public const string Reserved = "RESERVED";
+    /// <summary><c>CHARGED</c></summary>
+    public const string Charged = "CHARGED";
+    /// <summary><c>RETURNED</c></summary>
+    public const string Returned = "RETURNED";
+    /// <summary>Every value.</summary>
+    public static IReadOnlyList<string> All { get; } = [None, Reserved, Charged, Returned];
+}
+
+/// <summary>
+/// A fee refund credit (<c>operationType</c> <c>FEE_GOODWILL_CREDIT</c>) carries <c>paymentPurpose</c>
+/// <c>FEE_REFUND:&lt;movement&gt;</c> and <c>destinationRef</c> = the record the fee was taken on.
+/// </summary>
+public static class WalletFeeRefund
+{
+    /// <summary>The <c>paymentPurpose</c> prefix.</summary>
+    public const string PurposePrefix = "FEE_REFUND:";
+
+    private static readonly Regex Movement = new("^[A-Z0-9_]{1,48}\\z", RegexOptions.CultureInvariant);
+
+    /// <summary><c>FEE_REFUND:CASHOUT_ATM</c> gives <c>CASHOUT_ATM</c>; <c>null</c> for any other purpose.</summary>
+    public static string? MovementOf(string? paymentPurpose)
+    {
+        var value = (paymentPurpose ?? string.Empty).Trim();
+        if (!value.StartsWith(PurposePrefix, StringComparison.Ordinal)) return null;
+        var movement = value[PurposePrefix.Length..];
+        return Movement.IsMatch(movement) ? movement : null;
+    }
+}
+
+/// <summary>Fee related error codes of the wallet routes.</summary>
+public static class WalletFeeErrorCodes
+{
+    /// <summary>400; with a <c>quote expired: … re-quote required</c> message the fee changed since the quote.</summary>
+    public const string Validation = "WALLET_VALIDATION";
+    /// <summary>400: the <c>feeQuoteToken</c> sent back was altered or is not readable. Quote again.</summary>
+    public const string QuoteInvalid = "WALLET_INTEGRITY_INVALID";
+    /// <summary>422: a bulk payout with fees whose balance does not cover amounts + fees + taxes.</summary>
+    public const string BulkInsufficientFunds = "WALLET_BULK_INSUFFICIENT_FUNDS";
+    /// <summary>
+    /// 422: a card top-up whose fee + tax is not less than the amount, so nothing would reach the wallet. The card is
+    /// not charged; ask for a higher amount (the fee quote flags it with <c>amountTooLow</c>).
+    /// </summary>
+    public const string TopupAmountTooLow = "WALLET_TOPUP_AMOUNT_TOO_LOW";
+    /// <summary>The customer's free allowance was used up by another operation.</summary>
+    public const string AllowanceExhausted = "WALLET_FEE_ALLOWANCE_EXHAUSTED";
+    /// <summary>
+    /// <c>details</c> of 422 <see cref="BulkInsufficientFunds"/> (<see cref="LunixiApiException.Response"/>): minor-unit
+    /// amounts in the batch currency; <c>requiredMinor</c> = amounts + fees + taxes, <c>shortfallMinor</c> = what is missing.
+    /// </summary>
+    public static IReadOnlyList<string> BulkInsufficientFundsDetailFields { get; } =
+        ["requiredMinor", "availableMinor", "shortfallMinor", "amountMinor", "feeTotalMinor", "taxTotalMinor", "currency"];
+
+    private static readonly Regex RequoteMessage = new("quote expired:.*re-quote required", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// True when an <c>Initiate…</c> call was refused because the fee shown to the customer is no longer the fee that would
+    /// be charged (the fee changed, the <c>feeQuoteToken</c> expired after 10 minutes, or it belongs to another request).
+    /// Quote again, show the new fee and ask the customer to confirm again; do not retry silently.
+    /// </summary>
+    /// <param name="code"><see cref="LunixiApiException.Code"/>.</param>
+    /// <param name="message">The gateway's <c>message</c> (<see cref="LunixiApiException.Response"/>).</param>
+    public static bool IsRequoteRequired(string? code, string? message)
+        => code == QuoteInvalid || (code == Validation && message is not null && RequoteMessage.IsMatch(message));
+
+    /// <summary>The same check on a refused call: reads <c>message</c> from <see cref="LunixiApiException.Response"/>.</summary>
+    public static bool IsRequoteRequired(LunixiApiException error)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        string? message = null;
+        if (error.Response is { ValueKind: JsonValueKind.Object } response
+            && response.TryGetProperty("message", out var value) && value.ValueKind == JsonValueKind.String)
+        {
+            message = value.GetString();
+        }
+        return IsRequoteRequired(error.Code, message);
+    }
 }
 
 /// <summary><c>status</c> of a wallet end user.</summary>
@@ -125,7 +453,7 @@ public static class WalletRoutes
     private const string Base = "/api/v1/wallet";
     private static readonly string[] Page = ["limit", "cursor"];
     private static readonly string[] IbanRequired = ["endUserId", "sourceWalletAccountId", "beneficiaryName", "iban", "amount", "currency"];
-    private static readonly string[] IbanInitiateOptional = ["bankCode", "paymentPurpose", "scheduleVersionId", "otpDestination", "otpChannel", "locale"];
+    private static readonly string[] IbanInitiateOptional = ["bankCode", "paymentPurpose", "scheduleVersionId", "feeQuoteToken", "otpDestination", "otpChannel", "locale"];
     private static readonly string[] CompleteRequired = ["endUserId", "operationId", "integrityHash", "nonce"];
     private static readonly string[] CompleteOptional = ["otpCode", "trustedActionToken"];
 
@@ -191,12 +519,16 @@ public static class WalletRoutes
             ["importCorporateEmployees"] = Post("/corporate-accounts/:corporateAccountId/employees/import").Keyed().WithRequired("rows"),
             ["offboardCorporateEmployees"] = Post("/corporate-accounts/:corporateAccountId/employees/offboard").Keyed().WithRequired("rows").WithOptional("reason"),
 
-            ["quoteFees"] = Post("/fees/quote").WithRequired("programId", "operationType", "currency", "amount").WithOptional("at"),
+            // endUserId: fee rules for this customer + a signed feeQuoteToken in the answer.
+            // merchantCode (4 digits), spendRegion, cardEntryMode: card spending (operationType CARD_AUTH) only;
+            // the gateway refuses them otherwise.
+            ["quoteFees"] = Post("/fees/quote").WithRequired("programId", "operationType", "currency", "amount")
+                .WithOptional("at", "endUserId", "rail", "recipientType", "merchantEndUserId", "merchantCode", "spendRegion", "cardEntryMode"),
 
             ["quoteW2W"] = Post("/transfers/w2w/quote").WithRequired("endUserId", "sourceWalletAccountId", "amount", "currency")
                 .WithOptional("destinationWalletNo", "destinationPhone", "paymentPurpose"),
             ["initiateW2W"] = Post("/transfers/w2w").Keyed().WithRequired("endUserId", "sourceWalletAccountId", "amount", "currency")
-                .WithOptional("destinationWalletNo", "destinationPhone", "paymentPurpose", "scheduleVersionId", "otpDestination", "otpChannel", "locale"),
+                .WithOptional("destinationWalletNo", "destinationPhone", "paymentPurpose", "scheduleVersionId", "feeQuoteToken", "otpDestination", "otpChannel", "locale"),
             ["completeW2W"] = Post("/transfers/w2w/:operationId/complete").Keyed().WithRequired(CompleteRequired).WithOptional(CompleteOptional),
 
             ["quoteW2Iban"] = Post("/transfers/w2iban/quote").WithRequired(IbanRequired).WithOptional("bankCode", "paymentPurpose"),
