@@ -606,7 +606,7 @@ public static class WalletRoutes
             ["completeBankWithdrawal"] = Post("/withdrawals/bank/:operationId/complete").Keyed().WithRequired(CompleteRequired).WithOptional(CompleteOptional),
             ["getWithdrawal"] = Get("/withdrawals/:operationId"),
 
-            ["listOperations"] = Get("/operations").WithQuery(Paged("endUserId", "walletAccountId", "status", "operationType", "destinationWalletAccountId")),
+            ["listOperations"] = Get("/operations").WithQuery(Paged("endUserId", "walletAccountId", "status", "operationType", "destinationWalletAccountId", "participantWalletAccountId")),
             ["getOperation"] = Get("/operations/:operationId"),
             ["getOperationReceipt"] = Get("/operations/:operationId/receipt"),
 

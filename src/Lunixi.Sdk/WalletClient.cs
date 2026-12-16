@@ -331,7 +331,7 @@ public sealed class WalletOperationsClient
     private readonly WalletInvoker invoker;
     internal WalletOperationsClient(WalletInvoker invoker) => this.invoker = invoker;
 
-    /// <summary>Operations; filters <c>endUserId</c>, <c>walletAccountId</c>, <c>status</c>, <c>operationType</c>, <c>destinationWalletAccountId</c>, <c>limit</c>, <c>cursor</c>.</summary>
+    /// <summary>Operations; filters <c>endUserId</c>, <c>walletAccountId</c>, <c>status</c>, <c>operationType</c>, <c>destinationWalletAccountId</c>, <c>participantWalletAccountId</c> (source OR destination account, one cursor), <c>limit</c>, <c>cursor</c>.</summary>
     public Task<LunixiPage> ListAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
         => invoker.PageAsync("listOperations", null, filters, cancellationToken);
 
