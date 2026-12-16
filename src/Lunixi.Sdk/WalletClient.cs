@@ -394,8 +394,10 @@ public sealed class WalletPaymentsClient
     internal WalletPaymentsClient(WalletInvoker invoker) => this.invoker = invoker;
 
     /// <summary>
-    /// Asks the buyer (by wallet number or phone) to pay: <c>{ amount, currency, paymentPurpose, buyerWalletNo?, buyerPhone?,
-    /// orderRef?, cashierRef?, otpDestination?, otpChannel?, locale? }</c>; approve with <see cref="ApproveAsync"/>.
+    /// Asks the buyer (by wallet number or phone) to pay: <c>{ amount, currency, paymentPurpose, basketItems, buyerWalletNo?,
+    /// buyerPhone?, orderRef?, cashierRef?, otpDestination?, otpChannel?, locale?, orderDescription? }</c>; approve with
+    /// <see cref="ApproveAsync"/>. <c>basketItems</c> (1-200 items, <see cref="WalletBasketItemFields"/>) is what the buyer pays
+    /// for; the item prices add up to <c>amount</c>.
     /// </summary>
     public Task<JsonElement> RequestAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
         => invoker.DataAsync("requestPayment", null, request, null, idempotencyKey, cancellationToken);
@@ -404,11 +406,16 @@ public sealed class WalletPaymentsClient
     public Task<JsonElement> ApproveAsync(string operationId, object request, string idempotencyKey, CancellationToken cancellationToken = default)
         => invoker.DataAsync("approvePayment", WalletInvoker.Ids(("operationId", operationId)), request, null, idempotencyKey, cancellationToken);
 
-    /// <summary>Collects with the payment code the buyer shows: <c>{ code, amount, currency, orderRef?, paymentPurpose?, locale? }</c>.</summary>
+    /// <summary>
+    /// Collects with the payment code the buyer shows: <c>{ code, amount, currency, basketItems, orderRef?, paymentPurpose?,
+    /// locale?, orderDescription? }</c>.
+    /// </summary>
     public Task<JsonElement> CollectAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
         => invoker.DataAsync("collectByCode", null, request, null, idempotencyKey, cancellationToken);
 
-    /// <summary><c>{ operation, history }</c> of a payment.</summary>
+    /// <summary>
+    /// <c>{ operation, history }</c> of a payment; <c>operation</c> carries the basket (<see cref="WalletBasketItemFields.DetailFields"/>).
+    /// </summary>
     public Task<JsonElement> GetAsync(string operationId, CancellationToken cancellationToken = default)
         => invoker.DataAsync("getPayment", WalletInvoker.Ids(("operationId", operationId)), null, null, null, cancellationToken);
 
@@ -426,7 +433,8 @@ public sealed class WalletQrClient
 
     /// <summary>
     /// Creates a QR code: <c>{ qrType, currency, targetEndUserId?, targetExternalCustomerId?, programId?, amount?,
-    /// expiresInSeconds?, metadata? }</c>. Static codes carry no amount; dynamic ones require it.
+    /// expiresInSeconds?, metadata?, basketItems?, orderDescription? }</c>. Static codes carry no amount; dynamic ones require
+    /// it. A <c>MERCHANT_DYNAMIC</c> code requires <c>basketItems</c>; the other types refuse a basket.
     /// </summary>
     public Task<JsonElement> CreateAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
         => invoker.DataAsync("createQr", null, request, null, idempotencyKey, cancellationToken);

@@ -231,6 +231,25 @@ await lunixi.Wallet.Transfers.CompleteW2WAsync(started.GetProperty("operationId"
 
 `lunixi.Wallet` covers the wallet's merchant routes through sub-clients: `Programs`, `EndUsers`, `Wallets`, `Deposits`, `Corporate`, `Fees`, `Transfers`, `Withdrawals`, `Operations`, `Topups`, `Payments`, `Qr` and `BulkPayouts`, plus `PingAsync`. Every call is signed, reads included. Each call is checked against `WalletRoutes` (method, path, key rule, body and query fields) before anything is sent: an unknown field or filter, a missing required field, an amount that is not a minor-unit digit string (`"12550"` is 125.50 TRY; numbers and decimals are refused, never rounded) or a missing `Idempotency-Key` on a route that requires one throws `LunixiConfigurationException`. Money moves in two steps: `Initiate…` reserves the limit and returns `operationId`, `integrityHash` and `nonce`; `Complete…` commits it and puts `operationId` into the body itself. Methods return the envelope's `data` as a `JsonElement`; lists return `LunixiPage` (`Items`, `HasMore`, `NextCursor`) and `IterateAsync` walks every page. `Qr.ImageAsync(qrId, WalletQrImageFormats.Png, 8)` returns the image as `LunixiBinaryResponse`.
 
+### Basket
+
+`Payments.RequestAsync` and `Payments.CollectAsync` require `basketItems`: what the buyer pays for, line by line. `Qr.CreateAsync` requires it on a `MERCHANT_DYNAMIC` QR (kept with the QR and copied to the payment) and refuses it on the other QR types. An item carries the card basket item fields (`WalletBasketItemFields.Required`: `id`, `name`, `price`, `category1`, `itemType`) and the optional ones (`WalletBasketItemFields.Optional`: `category2`, `productCategory`, `quantity`, `unit` (`WalletBasketUnits`), `unitPrice`, `discountAmount`, `vatRate`, `vatAmount`, `sku`, `barcode`, `description`, `imageUrl`, `productUrl`). `price` is the line total in minor units, and the prices add up to `amount`; shipping is an item too. With `unitPrice`, `price` = `unitPrice` × `quantity` − `discountAmount`. At most 200 items. `orderDescription` (at most 140 characters) is the order title the buyer sees.
+
+```csharp
+await lunixi.Wallet.Payments.RequestAsync(new
+{
+    buyerWalletNo, amount = "9900", currency = "TRY", paymentPurpose = "ORDER", orderRef,
+    orderDescription = "2 items — Coffee, Shipping",
+    basketItems = new object[]
+    {
+        new { id = "COFFEE-250", name = "Filter Coffee 250 g", price = "8900", category1 = "Food", itemType = "PHYSICAL", quantity = "2", unitPrice = "4450" },
+        new { id = "SHIPPING", name = "Shipping", price = "1000", category1 = "Shipping", itemType = "VIRTUAL", unit = WalletBasketUnits.Service },
+    },
+}, $"wallet-pay-{orderRef}");
+```
+
+The gateway answers a basket error with 400 and books nothing (`WalletBasketErrorCodes`: `Required`, `Invalid`, `TotalMismatch`, `TooLarge`). `Payments.GetAsync` and `Operations.GetAsync` return the basket on `operation`: `basketItems` (each with `lineNo`), `orderDescription`, `basketItemCount`, `basketDigest` (all null without a basket); lists carry `orderDescription` and `basketItemCount`. The `wallet.payment.*` webhooks carry the basket; above 32 KB only the summary with `basketTruncated: true`.
+
 ### Fee rules
 
 Fee rules: quote with the customer (`endUserId`, and `rail` / `recipientType` / `merchantEndUserId` when the rule depends on them) and show the fee with its reason: `appliedRuleName` (the name you gave the rule in the panel, customer-facing), `resultKind` and the remaining free allowance (`allowance`: `unit`, `period`, `limit`, `remaining`). Send the quote's `feeQuoteToken` back when starting the operation: if the fee changed before the customer confirmed (a rule or schedule changed, the allowance was used, or the token is older than 10 minutes), the gateway refuses the start (400 `WALLET_VALIDATION` "… re-quote required", or `WALLET_INTEGRITY_INVALID` for an altered token) and no money moves. Quote again, show the new fee and ask the customer to confirm again with a new key; never retry silently. Operations carry `initiationChannel`, `feeRuleName` and `feeResultKind`.

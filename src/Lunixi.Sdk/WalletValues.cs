@@ -269,6 +269,72 @@ public static class WalletCardFeeStatuses
     public static IReadOnlyList<string> All { get; } = [None, Reserved, Charged, Returned];
 }
 
+/// <summary><c>unit</c> of a wallet basket item (how <c>quantity</c> is counted); the gateway default is <c>PIECE</c>.</summary>
+public static class WalletBasketUnits
+{
+    /// <summary><c>PIECE</c></summary>
+    public const string Piece = "PIECE";
+    /// <summary><c>KG</c></summary>
+    public const string Kg = "KG";
+    /// <summary><c>G</c></summary>
+    public const string G = "G";
+    /// <summary><c>L</c></summary>
+    public const string L = "L";
+    /// <summary><c>ML</c></summary>
+    public const string Ml = "ML";
+    /// <summary><c>M</c></summary>
+    public const string M = "M";
+    /// <summary><c>HOUR</c></summary>
+    public const string Hour = "HOUR";
+    /// <summary><c>DAY</c></summary>
+    public const string Day = "DAY";
+    /// <summary><c>MONTH</c></summary>
+    public const string Month = "MONTH";
+    /// <summary><c>SERVICE</c></summary>
+    public const string Service = "SERVICE";
+    /// <summary>Every value.</summary>
+    public static IReadOnlyList<string> All { get; } = [Piece, Kg, G, L, Ml, M, Hour, Day, Month, Service];
+}
+
+/// <summary>400 basket errors of the wallet payment, collect and QR routes; nothing is booked.</summary>
+public static class WalletBasketErrorCodes
+{
+    /// <summary><c>basketItems</c> is missing (payment request, collect, merchant dynamic QR).</summary>
+    public const string Required = "WALLET_BASKET_REQUIRED";
+    /// <summary>An item or <c>orderDescription</c> is not valid, or a basket was sent where none is taken.</summary>
+    public const string Invalid = "WALLET_BASKET_INVALID";
+    /// <summary>The item prices do not add up to <c>amount</c>.</summary>
+    public const string TotalMismatch = "WALLET_BASKET_TOTAL_MISMATCH";
+    /// <summary>More than 200 items, or a basket larger than 128 KB.</summary>
+    public const string TooLarge = "WALLET_BASKET_TOO_LARGE";
+}
+
+/// <summary>
+/// A wallet basket item: the card basket item fields plus the optional wallet fields. <c>price</c> is the line total in
+/// minor units and the prices add up to <c>amount</c>; with <c>unitPrice</c>, <c>price</c> = <c>unitPrice</c> ×
+/// <c>quantity</c> − <c>discountAmount</c>.
+/// </summary>
+public static class WalletBasketItemFields
+{
+    /// <summary>Fields every item needs.</summary>
+    public static IReadOnlyList<string> Required { get; } = ["id", "name", "price", "category1", "itemType"];
+    /// <summary>Fields an item may carry.</summary>
+    public static IReadOnlyList<string> Optional { get; } =
+        ["category2", "productCategory", "quantity", "unit", "unitPrice", "discountAmount", "vatRate", "vatAmount", "sku", "barcode", "description", "imageUrl", "productUrl"];
+    /// <summary>Item fields that carry a minor-unit amount string (<c>"0"</c> allowed).</summary>
+    public static IReadOnlyList<string> AmountFields { get; } = ["price", "unitPrice", "discountAmount", "vatAmount"];
+    /// <summary>Basket fields of a payment / operation detail (<c>operation</c>); all <c>null</c> without a basket.</summary>
+    public static IReadOnlyList<string> DetailFields { get; } = ["basketItems", "orderDescription", "basketItemCount", "basketDigest"];
+    /// <summary>The most items a basket takes.</summary>
+    public const int MaxItems = 200;
+    /// <summary>The longest <c>orderDescription</c>, in characters.</summary>
+    public const int OrderDescriptionMaxLength = 140;
+    /// <summary><c>quantity</c>: a decimal string with at most 3 fraction digits, greater than 0.</summary>
+    public const string QuantityPattern = @"^(0|[1-9][0-9]{0,6})(\.[0-9]{1,3})?$";
+    /// <summary><c>vatRate</c>: a percentage string between 0 and 100, at most 2 fraction digits.</summary>
+    public const string VatRatePattern = @"^(0|[1-9][0-9]?|100)(\.[0-9]{1,2})?$";
+}
+
 /// <summary>
 /// A fee refund credit (<c>operationType</c> <c>FEE_GOODWILL_CREDIT</c>) carries <c>paymentPurpose</c>
 /// <c>FEE_REFUND:&lt;movement&gt;</c> and <c>destinationRef</c> = the record the fee was taken on.
@@ -554,15 +620,16 @@ public static class WalletRoutes
             ["refundTopup"] = Post("/topups/:operationId/refund").WithRequired("reason", "requesterPrincipal", "approverPrincipal"),
             ["agentTopup"] = Post("/agent-topups").Keyed().WithRequired("agentId", "creditWalletAccountId", "amount", "currency"),
 
-            ["requestPayment"] = Post("/payments/buy").Keyed().WithRequired("amount", "currency", "paymentPurpose")
-                .WithOptional("buyerWalletNo", "buyerPhone", "orderRef", "cashierRef", "otpDestination", "otpChannel", "locale"),
+            ["requestPayment"] = Post("/payments/buy").Keyed().WithRequired("amount", "currency", "paymentPurpose", "basketItems")
+                .WithOptional("buyerWalletNo", "buyerPhone", "orderRef", "cashierRef", "otpDestination", "otpChannel", "locale", "orderDescription"),
             ["approvePayment"] = Post("/payments/:operationId/approve").Keyed().WithRequired("buyerEndUserId", "integrityHash", "nonce").WithOptional(CompleteOptional),
-            ["collectByCode"] = Post("/collect").Keyed().WithRequired("code", "amount", "currency").WithOptional("orderRef", "paymentPurpose", "locale"),
+            ["collectByCode"] = Post("/collect").Keyed().WithRequired("code", "amount", "currency", "basketItems").WithOptional("orderRef", "paymentPurpose", "locale", "orderDescription"),
             ["getPayment"] = Get("/payments/:operationId"),
             ["getBusinessCommission"] = Get("/business-accounts/:businessAccountId/commission"),
 
             ["createQr"] = Post("/qr").Keyed().WithRequired("qrType", "currency")
-                .WithOptional("targetEndUserId", "targetExternalCustomerId", "programId", "amount", "expiresInSeconds", "metadata"),
+                // basketItems / orderDescription: MERCHANT_DYNAMIC only, where basketItems is required.
+                .WithOptional("targetEndUserId", "targetExternalCustomerId", "programId", "amount", "expiresInSeconds", "metadata", "basketItems", "orderDescription"),
             ["listQr"] = Get("/qr").WithQuery(Paged("programId", "qrType", "status", "targetEndUserId")),
             ["getQr"] = Get("/qr/:qrId"),
             ["getQrImage"] = Get("/qr/:qrId/image").AsBinary().WithQuery("format", "scale"),
