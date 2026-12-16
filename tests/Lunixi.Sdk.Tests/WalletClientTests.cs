@@ -151,7 +151,7 @@ public class WalletClientTests
     [Fact]
     public void TheRouteTableKeepsTheNodeOrderAndKeyRules()
     {
-        Assert.Equal(65, WalletRoutes.All.Count);
+        Assert.Equal(66, WalletRoutes.All.Count);
         Assert.Equal("ping", WalletRoutes.All.Keys.First());
         Assert.Equal("revokeCustomerSession", WalletRoutes.All.Keys.Last());
         Assert.True(WalletRoutes.All["completeBankWithdrawal"].IdempotencyKey);

@@ -419,6 +419,14 @@ public sealed class WalletPaymentsClient
     public Task<JsonElement> GetAsync(string operationId, CancellationToken cancellationToken = default)
         => invoker.DataAsync("getPayment", WalletInvoker.Ids(("operationId", operationId)), null, null, null, cancellationToken);
 
+    /// <summary>
+    /// Refunds a completed payment in full; it becomes <c>REVERSED</c>. <c>amount</c> (must equal the paid amount),
+    /// <c>currency</c> and <c>orderRef</c> are optional checks. The key is the refund's identity: retry a timeout or
+    /// 5xx with the same key.
+    /// </summary>
+    public Task<JsonElement> RefundAsync(string operationId, object? request, string idempotencyKey, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("refundPayment", WalletInvoker.Ids(("operationId", operationId)), request ?? new Dictionary<string, object?>(), null, idempotencyKey, cancellationToken);
+
     /// <summary>The commission of a business account.</summary>
     public Task<JsonElement> GetCommissionAsync(string businessAccountId, CancellationToken cancellationToken = default)
         => invoker.DataAsync("getBusinessCommission", WalletInvoker.Ids(("businessAccountId", businessAccountId)), null, null, null, cancellationToken);

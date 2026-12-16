@@ -625,6 +625,7 @@ public static class WalletRoutes
             ["approvePayment"] = Post("/payments/:operationId/approve").Keyed().WithRequired("buyerEndUserId", "integrityHash", "nonce").WithOptional(CompleteOptional),
             ["collectByCode"] = Post("/collect").Keyed().WithRequired("code", "amount", "currency", "basketItems").WithOptional("orderRef", "paymentPurpose", "locale", "orderDescription"),
             ["getPayment"] = Get("/payments/:operationId"),
+            ["refundPayment"] = Post("/payments/:operationId/refund").Keyed().WithOptional("amount", "currency", "orderRef", "reason"),
             ["getBusinessCommission"] = Get("/business-accounts/:businessAccountId/commission"),
 
             ["createQr"] = Post("/qr").Keyed().WithRequired("qrType", "currency")
