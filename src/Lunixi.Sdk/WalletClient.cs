@@ -420,9 +420,10 @@ public sealed class WalletPaymentsClient
         => invoker.DataAsync("getPayment", WalletInvoker.Ids(("operationId", operationId)), null, null, null, cancellationToken);
 
     /// <summary>
-    /// Refunds a completed payment in full; it becomes <c>REVERSED</c>. <c>amount</c> (must equal the paid amount),
-    /// <c>currency</c> and <c>orderRef</c> are optional checks. The key is the refund's identity: retry a timeout or
-    /// 5xx with the same key.
+    /// Refunds a completed payment in full or in part. Without <c>amount</c> and <c>items</c> the remaining amount is
+    /// refunded; <c>items</c> (<c>lineNo</c>, <c>amount?</c>, <c>quantity?</c>) names the returned basket lines. The
+    /// payment becomes <c>REVERSED</c> with the last refund. <c>currency</c> and <c>orderRef</c> are optional checks.
+    /// The key is the refund's identity: retry a timeout or 5xx with the same key; a new key is a new refund.
     /// </summary>
     public Task<JsonElement> RefundAsync(string operationId, object? request, string idempotencyKey, CancellationToken cancellationToken = default)
         => invoker.DataAsync("refundPayment", WalletInvoker.Ids(("operationId", operationId)), request ?? new Dictionary<string, object?>(), null, idempotencyKey, cancellationToken);
