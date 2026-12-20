@@ -40,6 +40,10 @@ public sealed class WalletClient
         Transfers = new WalletTransfersClient(invoker); Withdrawals = new WalletWithdrawalsClient(invoker);
         Operations = new WalletOperationsClient(invoker); Topups = new WalletTopupsClient(invoker);
         Payments = new WalletPaymentsClient(invoker); Qr = new WalletQrClient(invoker); BulkPayouts = new WalletBulkPayoutsClient(invoker);
+        Rewards = new WalletRewardsClient(invoker); PromoCredits = new WalletPromoCreditsClient(invoker);
+        Referrals = new WalletReferralsClient(invoker); Coupons = new WalletCouponsClient(invoker);
+        Quests = new WalletQuestsClient(invoker); Leaderboards = new WalletLeaderboardsClient(invoker);
+        Campaigns = new WalletCampaignsClient(invoker);
     }
 
     /// <summary>Wallet programs of the signing merchant.</summary>
@@ -68,6 +72,20 @@ public sealed class WalletClient
     public WalletQrClient Qr { get; }
     /// <summary>Bulk payouts (maker-checker).</summary>
     public WalletBulkPayoutsClient BulkPayouts { get; }
+    /// <summary>Event rewards.</summary>
+    public WalletRewardsClient Rewards { get; }
+    /// <summary>Promo credit.</summary>
+    public WalletPromoCreditsClient PromoCredits { get; }
+    /// <summary>Referrals (invite and earn).</summary>
+    public WalletReferralsClient Referrals { get; }
+    /// <summary>Coupons.</summary>
+    public WalletCouponsClient Coupons { get; }
+    /// <summary>Quests.</summary>
+    public WalletQuestsClient Quests { get; }
+    /// <summary>Leaderboards.</summary>
+    public WalletLeaderboardsClient Leaderboards { get; }
+    /// <summary>Campaigns (wallet.</summary>
+    public WalletCampaignsClient Campaigns { get; }
     /// <summary>Merchant-vouched customer sessions: start, resend, complete, refresh and revoke.</summary>
     public WalletCustomerSessionsClient CustomerSessions { get; }
 
@@ -382,6 +400,35 @@ public sealed class WalletTopupsClient
     /// <summary>Cash top-up through an agent of the program: <c>{ agentId, creditWalletAccountId, amount, currency }</c>.</summary>
     public Task<JsonElement> AgentAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
         => invoker.DataAsync("agentTopup", null, request, null, idempotencyKey, cancellationToken);
+
+    /// <summary>
+    /// Starts a top-up by open banking, request-to-pay or shopping loan (method) (<c>POST /topups/method</c>). Body: <c>method</c>,
+    /// <c>creditWalletAccountId</c>, <c>amount</c>, <c>currency</c>; optional <c>returnUrl</c>, <c>bankCode</c>, <c>iban</c>,
+    /// <c>accountHolderName</c>, <c>buyer</c>, <c>billingAddress</c>, <c>shippingAddress</c>. The Idempotency-Key is required.
+    /// </summary>
+    public Task<JsonElement> StartMethodAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("startMethodTopup", null, request, null, idempotencyKey, cancellationToken);
+
+    /// <summary>
+    /// Shopping-loan top-up: starts the customer's verification (a code is sent) (<c>POST /topups/:operationId/loan/verification</c>). Body:
+    /// <c>identityNumber</c>, <c>birthDate</c>, <c>phone</c>.
+    /// </summary>
+    public Task<JsonElement> StartLoanVerificationAsync(string operationId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("startLoanTopupVerification", WalletInvoker.Ids(("operationId", operationId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Shopping-loan top-up: the loan offers after the code (<c>POST /topups/:operationId/loan/offers</c>). Body: <c>verificationId</c>,
+    /// <c>code</c>.
+    /// </summary>
+    public Task<JsonElement> GetLoanOffersAsync(string operationId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("getLoanTopupOffers", WalletInvoker.Ids(("operationId", operationId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Shopping-loan top-up: starts the chosen offer (<c>POST /topups/:operationId/loan/start</c>). Body: <c>offerId</c>. The Idempotency-Key
+    /// is required.
+    /// </summary>
+    public Task<JsonElement> StartLoanAsync(string operationId, object request, string idempotencyKey, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("startLoanTopupOffer", WalletInvoker.Ids(("operationId", operationId)), request, null, idempotencyKey, cancellationToken);
 }
 
 /// <summary>
@@ -530,6 +577,414 @@ public sealed class WalletBulkPayoutsClient
     /// <summary>Retries the failed items of a batch.</summary>
     public Task<JsonElement> RetryFailedAsync(string batchId, CancellationToken cancellationToken = default)
         => invoker.DataAsync("retryFailedBulkPayout", WalletInvoker.Ids(("batchId", batchId)), null, null, null, cancellationToken);
+}
+
+/// <summary>Event rewards: report customer events, read the rewards they earned, export grants. Reached as <c>client.Wallet.Rewards</c>.</summary>
+public sealed class WalletRewardsClient
+{
+    private readonly WalletInvoker invoker;
+    internal WalletRewardsClient(WalletInvoker invoker) => this.invoker = invoker;
+
+    /// <summary>Reward event types defined for your program (<c>GET /reward-event-types</c>). Filters: <c>programId</c>.</summary>
+    public Task<LunixiPage> ListEventTypesAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listRewardEventTypes", null, filters, cancellationToken);
+
+    /// <summary>
+    /// Reports a customer event that may earn a reward. The same eventId again earns nothing new (replayed: true) (<c>POST /reward-events</c>).
+    /// Body: <c>programId</c>, <c>eventTypeCode</c>, <c>eventId</c>, <c>endUserId</c>, <c>occurredAt</c>; optional <c>attributes</c>,
+    /// <c>triggeringOperationId</c>, <c>deviceRef</c>, <c>attestation</c>.
+    /// </summary>
+    public Task<JsonElement> SubmitEventAsync(object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("submitRewardEvent", null, request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Previews which rewards an event would earn; nothing is written (<c>POST /reward-events/dry-run</c>). Body: <c>programId</c>,
+    /// <c>eventTypeCode</c>, <c>eventId</c>, <c>endUserId</c>, <c>occurredAt</c>; optional <c>attributes</c>, <c>triggeringOperationId</c>,
+    /// <c>deviceRef</c>, <c>attestation</c>.
+    /// </summary>
+    public Task<JsonElement> DryRunEventAsync(object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("dryRunRewardEvent", null, request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Sends the verifier attestation of an event whose type is verified by a signed attestation (written once) (<c>POST
+    /// /reward-events/:rewardEventId/attestation</c>). Body: <c>attestation</c>.
+    /// </summary>
+    public Task<JsonElement> AttestEventAsync(string rewardEventId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("attestRewardEvent", WalletInvoker.Ids(("rewardEventId", rewardEventId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Reported reward events (<c>GET /reward-events</c>). Filters: <c>programId</c>, <c>endUserId</c>, <c>status</c>, <c>eventTypeCode</c>,
+    /// <c>limit</c>.
+    /// </summary>
+    public Task<LunixiPage> ListEventsAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listRewardEvents", null, filters, cancellationToken);
+
+    /// <summary>One reward event (<c>GET /reward-events/:rewardEventId</c>).</summary>
+    public Task<JsonElement> GetEventAsync(string rewardEventId, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("getRewardEvent", WalletInvoker.Ids(("rewardEventId", rewardEventId)), null, null, null, cancellationToken);
+
+    /// <summary>
+    /// Cancels a reward event (its pending rewards are not paid) (<c>POST /reward-events/:rewardEventId/cancel</c>). Optional: <c>reason</c>.
+    /// </summary>
+    public Task<JsonElement> CancelEventAsync(string rewardEventId, object? request = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("cancelRewardEvent", WalletInvoker.Ids(("rewardEventId", rewardEventId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Rewards earned from events (<c>GET /reward-awards</c>). Filters: <c>campaignId</c>, <c>status</c>, <c>endUserId</c>,
+    /// <c>beneficiaryRole</c>, <c>limit</c>.
+    /// </summary>
+    public Task<LunixiPage> ListAwardsAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listRewardAwards", null, filters, cancellationToken);
+
+    /// <summary>
+    /// Rewards granted to end users (every source) (<c>GET /reward-grants</c>). Filters: <c>campaignId</c>, <c>endUserId</c>, <c>status</c>,
+    /// <c>sourceKind</c>, <c>limit</c>.
+    /// </summary>
+    public Task<LunixiPage> ListGrantsAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listRewardGrants", null, filters, cancellationToken);
+
+    /// <summary>
+    /// Granted rewards as export rows (rows, nextCursor) (<c>GET /reward-grants/export</c>). Filters: <c>from</c>, <c>to</c>,
+    /// <c>campaignId</c>, <c>limit</c>, <c>cursor</c>.
+    /// </summary>
+    public Task<JsonElement> ExportGrantsAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("exportRewardGrants", null, null, filters, null, cancellationToken);
+
+    /// <summary>
+    /// What the end user can earn now (campaigns open to them) (<c>GET /end-users/:endUserId/earn-opportunities</c>). Filters:
+    /// <c>programId</c>, <c>language</c> (<c>programId</c> required).
+    /// </summary>
+    public Task<JsonElement> GetEarnOpportunitiesAsync(string endUserId, IReadOnlyDictionary<string, object?> filters, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("getEarnOpportunities", WalletInvoker.Ids(("endUserId", endUserId)), null, filters, null, cancellationToken);
+}
+
+/// <summary>Promo credit: grant a campaign credit to an end user, list and reverse it. Reached as <c>client.Wallet.PromoCredits</c>.</summary>
+public sealed class WalletPromoCreditsClient
+{
+    private readonly WalletInvoker invoker;
+    internal WalletPromoCreditsClient(WalletInvoker invoker) => this.invoker = invoker;
+
+    /// <summary>
+    /// Grants promo credit to an end user from a campaign budget. The same externalRef never grants twice (<c>POST /promo-credits</c>). Body:
+    /// <c>programId</c>, <c>campaignId</c>, <c>endUserId</c>, <c>amountMinor</c>, <c>reasonCode</c>, <c>externalRef</c>; optional
+    /// <c>reasonText</c>. The Idempotency-Key is required.
+    /// </summary>
+    public Task<JsonElement> GrantAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("grantPromoCredit", null, request, null, idempotencyKey, cancellationToken);
+
+    /// <summary>Promo credits (<c>GET /promo-credits</c>). Filters: <c>campaignId</c>, <c>endUserId</c>, <c>status</c>, <c>limit</c>.</summary>
+    public Task<LunixiPage> ListAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listPromoCredits", null, filters, cancellationToken);
+
+    /// <summary>Reverses a promo credit (<c>POST /promo-credits/:promoCreditId/reverse</c>). Optional: <c>reason</c>.</summary>
+    public Task<JsonElement> ReverseAsync(string promoCreditId, object? request = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("reversePromoCredit", WalletInvoker.Ids(("promoCreditId", promoCreditId)), request, null, null, cancellationToken);
+}
+
+/// <summary>
+/// Referrals (invite and earn): referral codes, invites, attaching a referee, funnel and lists. Reached as <c>client.Wallet.Referrals</c>.
+/// </summary>
+public sealed class WalletReferralsClient
+{
+    private readonly WalletInvoker invoker;
+    internal WalletReferralsClient(WalletInvoker invoker) => this.invoker = invoker;
+
+    /// <summary>The end user's referral code; created on first call (<c>POST /end-users/:endUserId/referral-code</c>).</summary>
+    public Task<JsonElement> GetOrCreateCodeAsync(string endUserId, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("getOrCreateReferralCode", WalletInvoker.Ids(("endUserId", endUserId)), null, null, null, cancellationToken);
+
+    /// <summary>
+    /// Sets a custom referral code for the end user (<c>PUT /end-users/:endUserId/referral-code</c>). Body: <c>referralCode</c>; optional
+    /// <c>campaignId</c>.
+    /// </summary>
+    public Task<JsonElement> SetCustomCodeAsync(string endUserId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("setCustomReferralCode", WalletInvoker.Ids(("endUserId", endUserId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// The end user's referral summary (code, invites, rewards) (<c>GET /end-users/:endUserId/referral</c>). Filters: <c>language</c>.
+    /// </summary>
+    public Task<JsonElement> GetSummaryAsync(string endUserId, IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("getEndUserReferral", WalletInvoker.Ids(("endUserId", endUserId)), null, filters, null, cancellationToken);
+
+    /// <summary>Invites a phone number on behalf of the end user (<c>POST /end-users/:endUserId/referral-invites</c>). Body: <c>phone</c>.</summary>
+    public Task<JsonElement> CreateInviteAsync(string endUserId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("createReferralInvite", WalletInvoker.Ids(("endUserId", endUserId)), request, null, null, cancellationToken);
+
+    /// <summary>The end user's invites (<c>GET /end-users/:endUserId/referral-invites</c>). Filters: <c>limit</c>.</summary>
+    public Task<LunixiPage> ListInvitesAsync(string endUserId, IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listReferralInvites", WalletInvoker.Ids(("endUserId", endUserId)), filters, cancellationToken);
+
+    /// <summary>
+    /// Checks a referral code before sign-up (an invalid code says only valid: false) (<c>GET /referral-codes/:code</c>). Filters:
+    /// <c>programId</c>, <c>language</c> (<c>programId</c> required).
+    /// </summary>
+    public Task<JsonElement> ValidateCodeAsync(string code, IReadOnlyDictionary<string, object?> filters, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("validateReferralCode", WalletInvoker.Ids(("code", code)), null, filters, null, cancellationToken);
+
+    /// <summary>
+    /// Attaches a new end user (referee) to the referrer, by code or by referrer id (<c>POST /referrals/attach</c>). Body:
+    /// <c>refereeEndUserId</c>; optional <c>referralCode</c>, <c>referrerEndUserId</c>, <c>deviceRef</c>.
+    /// </summary>
+    public Task<JsonElement> AttachAsync(object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("attachReferral", null, request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Referral funnel counts (<c>GET /referrals/funnel</c>). Filters: <c>programId</c>, <c>campaignId</c>, <c>from</c>, <c>to</c>.
+    /// </summary>
+    public Task<JsonElement> GetFunnelAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("getReferralFunnel", null, null, filters, null, cancellationToken);
+
+    /// <summary>
+    /// Referrers ranked by referral count (<c>GET /referrals/top-referrers</c>). Filters: <c>programId</c>, <c>campaignId</c>, <c>from</c>,
+    /// <c>to</c>, <c>limit</c> (<c>programId</c> required).
+    /// </summary>
+    public Task<LunixiPage> ListTopReferrersAsync(IReadOnlyDictionary<string, object?> filters, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listTopReferrers", null, filters, cancellationToken);
+
+    /// <summary>
+    /// Referrals (<c>GET /referrals</c>). Filters: <c>programId</c>, <c>campaignId</c>, <c>status</c>, <c>reason</c>, <c>referrerEndUserId</c>,
+    /// <c>refereeEndUserId</c>, <c>from</c>, <c>to</c>, <c>cursor</c>, <c>limit</c>.
+    /// </summary>
+    public Task<LunixiPage> ListAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listReferrals", null, filters, cancellationToken);
+
+    /// <summary>One referral (<c>GET /referrals/:referralId</c>).</summary>
+    public Task<JsonElement> GetAsync(string referralId, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("getReferral", WalletInvoker.Ids(("referralId", referralId)), null, null, null, cancellationToken);
+}
+
+/// <summary>Coupons: redeem, the end user's coupons, campaign coupon codes and redemptions. Reached as <c>client.Wallet.Coupons</c>.</summary>
+public sealed class WalletCouponsClient
+{
+    private readonly WalletInvoker invoker;
+    internal WalletCouponsClient(WalletInvoker invoker) => this.invoker = invoker;
+
+    /// <summary>
+    /// Redeems a coupon code (or coupon QR) for an end user (<c>POST /coupons/redeem</c>). Body: <c>programId</c>, <c>endUserId</c>; optional
+    /// <c>couponCode</c>, <c>qrPayload</c>, <c>channel</c>, <c>requestRef</c>. The Idempotency-Key is required.
+    /// </summary>
+    public Task<JsonElement> RedeemAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("redeemCoupon", null, request, null, idempotencyKey, cancellationToken);
+
+    /// <summary>
+    /// The end user's coupons (<c>GET /end-users/:endUserId/coupons</c>). Filters: <c>programId</c>, <c>language</c> (<c>programId</c>
+    /// required).
+    /// </summary>
+    public Task<LunixiPage> ListForEndUserAsync(string endUserId, IReadOnlyDictionary<string, object?> filters, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listEndUserCoupons", WalletInvoker.Ids(("endUserId", endUserId)), filters, cancellationToken);
+
+    /// <summary>
+    /// Adds a coupon code to a coupon campaign (<c>POST /campaigns/:campaignId/coupon-codes</c>). Body: <c>code</c>; optional
+    /// <c>maxRedemptions</c>, <c>validFrom</c>, <c>validUntil</c>.
+    /// </summary>
+    public Task<JsonElement> CreateCodeAsync(string campaignId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("createCouponCode", WalletInvoker.Ids(("campaignId", campaignId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Generates a batch of coupon codes. The same key never generates a second batch (<c>POST
+    /// /campaigns/:campaignId/coupon-codes/generate</c>). Body: <c>count</c>; optional <c>length</c>, <c>prefix</c>, <c>validFrom</c>,
+    /// <c>validUntil</c>. The Idempotency-Key is required.
+    /// </summary>
+    public Task<JsonElement> GenerateCodesAsync(string campaignId, object request, string idempotencyKey, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("generateCouponCodes", WalletInvoker.Ids(("campaignId", campaignId)), request, null, idempotencyKey, cancellationToken);
+
+    /// <summary>
+    /// The coupon codes of a campaign (<c>GET /campaigns/:campaignId/coupon-codes</c>). Filters: <c>status</c>, <c>batchId</c>,
+    /// <c>beforeId</c>, <c>limit</c>.
+    /// </summary>
+    public Task<LunixiPage> ListCodesAsync(string campaignId, IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listCouponCodes", WalletInvoker.Ids(("campaignId", campaignId)), filters, cancellationToken);
+
+    /// <summary>Activates or deactivates a coupon code (<c>POST /coupon-codes/:couponCodeId/status</c>). Body: <c>status</c>.</summary>
+    public Task<JsonElement> SetCodeStatusAsync(string couponCodeId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("setCouponCodeStatus", WalletInvoker.Ids(("couponCodeId", couponCodeId)), request, null, null, cancellationToken);
+
+    /// <summary>The QR payload of a coupon code (<c>GET /coupon-codes/:couponCodeId/qr</c>).</summary>
+    public Task<JsonElement> GetCodeQrAsync(string couponCodeId, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("getCouponCodeQr", WalletInvoker.Ids(("couponCodeId", couponCodeId)), null, null, null, cancellationToken);
+
+    /// <summary>
+    /// Coupon redemptions (<c>GET /coupon-redemptions</c>). Filters: <c>campaignId</c>, <c>endUserId</c>, <c>status</c>, <c>limit</c>.
+    /// </summary>
+    public Task<LunixiPage> ListRedemptionsAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listCouponRedemptions", null, filters, cancellationToken);
+}
+
+/// <summary>Quests: an end user's quests and quest progress. Reached as <c>client.Wallet.Quests</c>.</summary>
+public sealed class WalletQuestsClient
+{
+    private readonly WalletInvoker invoker;
+    internal WalletQuestsClient(WalletInvoker invoker) => this.invoker = invoker;
+
+    /// <summary>
+    /// The end user's quests and their progress (<c>GET /end-users/:endUserId/quests</c>). Filters: <c>programId</c>, <c>language</c>
+    /// (<c>programId</c> required).
+    /// </summary>
+    public Task<LunixiPage> ListForEndUserAsync(string endUserId, IReadOnlyDictionary<string, object?> filters, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listEndUserQuests", WalletInvoker.Ids(("endUserId", endUserId)), filters, cancellationToken);
+
+    /// <summary>
+    /// Quest progress across end users (<c>GET /quest-progress</c>). Filters: <c>campaignId</c>, <c>endUserId</c>, <c>status</c>, <c>limit</c>.
+    /// </summary>
+    public Task<LunixiPage> ListProgressAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listQuestProgress", null, filters, cancellationToken);
+}
+
+/// <summary>Leaderboards: standings, periods and period standings of a campaign. Reached as <c>client.Wallet.Leaderboards</c>.</summary>
+public sealed class WalletLeaderboardsClient
+{
+    private readonly WalletInvoker invoker;
+    internal WalletLeaderboardsClient(WalletInvoker invoker) => this.invoker = invoker;
+
+    /// <summary>
+    /// The leaderboard of a campaign (current period unless periodId) (<c>GET /leaderboards/:campaignId</c>). Filters: <c>periodId</c>,
+    /// <c>endUserId</c>.
+    /// </summary>
+    public Task<JsonElement> GetAsync(string campaignId, IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("getLeaderboard", WalletInvoker.Ids(("campaignId", campaignId)), null, filters, null, cancellationToken);
+
+    /// <summary>The leaderboard periods of a campaign (<c>GET /campaigns/:campaignId/leaderboard-periods</c>). Filters: <c>limit</c>.</summary>
+    public Task<LunixiPage> ListPeriodsAsync(string campaignId, IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listLeaderboardPeriods", WalletInvoker.Ids(("campaignId", campaignId)), filters, cancellationToken);
+
+    /// <summary>
+    /// The standings of a leaderboard period (afterRank pages) (<c>GET /leaderboard-periods/:periodId/standings</c>). Filters:
+    /// <c>afterRank</c>, <c>limit</c>.
+    /// </summary>
+    public Task<LunixiPage> ListStandingsAsync(string periodId, IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listLeaderboardStandings", WalletInvoker.Ids(("periodId", periodId)), filters, cancellationToken);
+}
+
+/// <summary>
+/// Campaigns (<c>wallet:campaign:api</c>): templates, versions, status, display, business-funded budget and reports. Reached as
+/// <c>client.Wallet.Campaigns</c>.
+/// </summary>
+public sealed class WalletCampaignsClient
+{
+    private readonly WalletInvoker invoker;
+    internal WalletCampaignsClient(WalletInvoker invoker) => this.invoker = invoker;
+
+    /// <summary>Ready campaign templates (<c>GET /campaign-templates</c>).</summary>
+    public Task<LunixiPage> ListTemplatesAsync(CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listCampaignTemplates", null, null, cancellationToken);
+
+    /// <summary>
+    /// Creates a campaign (and its first DRAFT version) from a template (<c>POST /campaign-templates/campaigns</c>). Body: <c>templateKey</c>,
+    /// <c>programId</c>, <c>name</c>, <c>asset</c>, <c>rewardQuantity</c>; optional <c>eventTypeCode</c>, <c>minAmountMinor</c>,
+    /// <c>rewardType</c>, <c>rewardOptions</c>, <c>payerType</c>, <c>payerAccountRef</c>, <c>totalBudgetMinor</c>, <c>startsAt</c>,
+    /// <c>endsAt</c>, <c>displayMetadata</c>, <c>refereeRewardQuantity</c>, <c>bonusQuantity</c>, <c>tierEveryN</c>.
+    /// </summary>
+    public Task<JsonElement> CreateFromTemplateAsync(object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("createCampaignFromTemplate", null, request, null, null, cancellationToken);
+
+    /// <summary>Campaigns (<c>GET /campaigns</c>). Filters: <c>programId</c>, <c>kind</c>.</summary>
+    public Task<LunixiPage> ListAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listCampaigns", null, filters, cancellationToken);
+
+    /// <summary>
+    /// Creates a campaign with its first DRAFT version (<c>POST /campaigns</c>). Body: <c>programId</c>, <c>name</c>, <c>asset</c>; optional
+    /// <c>payerType</c>, <c>payerAccountRef</c>, <c>accrualTiming</c>, <c>accrualDelayDays</c>, <c>startsAt</c>, <c>endsAt</c>,
+    /// <c>stackable</c>, <c>priority</c>, <c>exclusiveGroup</c>, <c>perOperationCapMinor</c>, <c>minTransactionAmountMinor</c>,
+    /// <c>totalBudgetMinor</c>, <c>perUserCapMinor</c>, <c>displayMetadata</c>, <c>ruleSet</c>, <c>calculatorType</c>, <c>calculatorParams</c>,
+    /// <c>kind</c>, <c>rewardForm</c>, <c>rewardTransferable</c>, <c>rewardExpiryDays</c>, <c>rewardConfig</c>, <c>rewardLimits</c>,
+    /// <c>reviewTimeoutHours</c>, <c>reviewTimeoutAction</c>, <c>budgetAlertPercent</c>, <c>paidRewardOnReversal</c>, <c>rewardType</c>,
+    /// <c>rewardOptions</c>, <c>variants</c>.
+    /// </summary>
+    public Task<JsonElement> CreateAsync(object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("createCampaign", null, request, null, null, cancellationToken);
+
+    /// <summary>One campaign with its versions (<c>GET /campaigns/:campaignId</c>).</summary>
+    public Task<JsonElement> GetAsync(string campaignId, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("getCampaign", WalletInvoker.Ids(("campaignId", campaignId)), null, null, null, cancellationToken);
+
+    /// <summary>
+    /// Copies a campaign as a new DRAFT (<c>POST /campaigns/:campaignId/copy</c>). Optional: <c>name</c>, <c>startsAt</c>, <c>endsAt</c>.
+    /// </summary>
+    public Task<JsonElement> CopyAsync(string campaignId, object? request = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("copyCampaign", WalletInvoker.Ids(("campaignId", campaignId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Adds a DRAFT version to a campaign (<c>POST /campaigns/:campaignId/versions</c>). Optional: <c>ruleSet</c>, <c>calculatorType</c>,
+    /// <c>calculatorParams</c>, <c>rewardConfig</c>.
+    /// </summary>
+    public Task<JsonElement> CreateVersionAsync(string campaignId, object? request = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("createCampaignVersion", WalletInvoker.Ids(("campaignId", campaignId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Changes a DRAFT version (<c>PATCH /campaign-versions/:versionId</c>). Optional: <c>ruleSet</c>, <c>calculatorType</c>,
+    /// <c>calculatorParams</c>, <c>rewardConfig</c>.
+    /// </summary>
+    public Task<JsonElement> UpdateVersionAsync(string versionId, object? request = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("updateCampaignVersion", WalletInvoker.Ids(("versionId", versionId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Submits a DRAFT version for approval (a different person approves it in the panel) (<c>POST /campaign-versions/:versionId/submit</c>).
+    /// </summary>
+    public Task<JsonElement> SubmitVersionAsync(string versionId, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("submitCampaignVersion", WalletInvoker.Ids(("versionId", versionId)), null, null, null, cancellationToken);
+
+    /// <summary>
+    /// Pauses or ends a campaign (targetStatus PAUSED or ENDED) (<c>POST /campaigns/:campaignId/status</c>). Body: <c>targetStatus</c>.
+    /// </summary>
+    public Task<JsonElement> SetStatusAsync(string campaignId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("setCampaignStatus", WalletInvoker.Ids(("campaignId", campaignId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Replaces what the customer sees (displayMetadata) (<c>PUT /campaigns/:campaignId/display</c>). Body: <c>displayMetadata</c>.
+    /// </summary>
+    public Task<JsonElement> UpdateDisplayAsync(string campaignId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("updateCampaignDisplay", WalletInvoker.Ids(("campaignId", campaignId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Changes the reward type, reward options and variants (<c>PUT /campaigns/:campaignId/engagement-settings</c>). Optional:
+    /// <c>rewardType</c>, <c>rewardOptions</c>, <c>variants</c>.
+    /// </summary>
+    public Task<JsonElement> UpdateEngagementSettingsAsync(string campaignId, object? request = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("updateCampaignEngagementSettings", WalletInvoker.Ids(("campaignId", campaignId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Asks the funding business to approve a business-funded campaign with a one-time code (answer: masked target) (<c>POST
+    /// /campaign-versions/:versionId/sponsor-activation</c>).
+    /// </summary>
+    public Task<JsonElement> RequestSponsorActivationAsync(string versionId, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("requestSponsorActivation", WalletInvoker.Ids(("versionId", versionId)), null, null, null, cancellationToken);
+
+    /// <summary>Resends the business approval code (<c>POST /sponsor-requests/:requestId/resend</c>).</summary>
+    public Task<JsonElement> ResendSponsorCodeAsync(string requestId, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("resendSponsorCode", WalletInvoker.Ids(("requestId", requestId)), null, null, null, cancellationToken);
+
+    /// <summary>
+    /// Confirms with the code the business received; the budget is held and the campaign goes live (<c>POST
+    /// /sponsor-requests/:requestId/confirm</c>). Body: <c>code</c>.
+    /// </summary>
+    public Task<JsonElement> ConfirmSponsorCodeAsync(string requestId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("confirmSponsorCode", WalletInvoker.Ids(("requestId", requestId)), request, null, null, cancellationToken);
+
+    /// <summary>Cancels a pending business approval (<c>POST /sponsor-requests/:requestId/cancel</c>).</summary>
+    public Task<JsonElement> CancelSponsorRequestAsync(string requestId, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("cancelSponsorRequest", WalletInvoker.Ids(("requestId", requestId)), null, null, null, cancellationToken);
+
+    /// <summary>The budget held from the business wallet and its usage (<c>GET /campaigns/:campaignId/sponsor-budget</c>).</summary>
+    public Task<JsonElement> GetSponsorBudgetAsync(string campaignId, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("getSponsorBudget", WalletInvoker.Ids(("campaignId", campaignId)), null, null, null, cancellationToken);
+
+    /// <summary>
+    /// Raises the business-funded budget to newTotalBudgetMinor (<c>POST /campaigns/:campaignId/sponsor-budget/increase</c>). Body:
+    /// <c>newTotalBudgetMinor</c>.
+    /// </summary>
+    public Task<JsonElement> IncreaseSponsorBudgetAsync(string campaignId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("increaseSponsorBudget", WalletInvoker.Ids(("campaignId", campaignId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Lowers the business-funded budget to newTotalBudgetMinor (<c>POST /campaigns/:campaignId/sponsor-budget/decrease</c>). Body:
+    /// <c>newTotalBudgetMinor</c>.
+    /// </summary>
+    public Task<JsonElement> DecreaseSponsorBudgetAsync(string campaignId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("decreaseSponsorBudget", WalletInvoker.Ids(("campaignId", campaignId)), request, null, null, cancellationToken);
+
+    /// <summary>Engagement report of a campaign (<c>GET /campaigns/:campaignId/engagement-report</c>). Filters: <c>from</c>, <c>to</c>.</summary>
+    public Task<JsonElement> GetEngagementReportAsync(string campaignId, IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("getCampaignEngagementReport", WalletInvoker.Ids(("campaignId", campaignId)), null, filters, null, cancellationToken);
 }
 
 /// <summary>
