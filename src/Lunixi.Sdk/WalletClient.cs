@@ -41,6 +41,7 @@ public sealed class WalletClient
         Operations = new WalletOperationsClient(invoker); Topups = new WalletTopupsClient(invoker);
         Payments = new WalletPaymentsClient(invoker); Qr = new WalletQrClient(invoker); BulkPayouts = new WalletBulkPayoutsClient(invoker);
         Rewards = new WalletRewardsClient(invoker); PromoCredits = new WalletPromoCreditsClient(invoker);
+        Segments = new WalletSegmentsClient(invoker); Loyalty = new WalletLoyaltyClient(invoker);
         Referrals = new WalletReferralsClient(invoker); Coupons = new WalletCouponsClient(invoker);
         Quests = new WalletQuestsClient(invoker); Leaderboards = new WalletLeaderboardsClient(invoker);
         Campaigns = new WalletCampaignsClient(invoker);
@@ -76,6 +77,10 @@ public sealed class WalletClient
     public WalletRewardsClient Rewards { get; }
     /// <summary>Promo credit.</summary>
     public WalletPromoCreditsClient PromoCredits { get; }
+    /// <summary>Customer groups (segments).</summary>
+    public WalletSegmentsClient Segments { get; }
+    /// <summary>Loyalty of an end user (summary, points ledger, redeem).</summary>
+    public WalletLoyaltyClient Loyalty { get; }
     /// <summary>Referrals (invite and earn).</summary>
     public WalletReferralsClient Referrals { get; }
     /// <summary>Coupons.</summary>
@@ -161,6 +166,23 @@ public sealed class WalletEndUsersClient
     /// <summary>Freezes an end user.</summary>
     public Task<JsonElement> FreezeAsync(string endUserId, string idempotencyKey, string? reason = null, CancellationToken cancellationToken = default)
         => invoker.DataAsync("freezeEndUser", WalletInvoker.Ids(("endUserId", endUserId)), WalletInvoker.Body(("reason", reason)), null, idempotencyKey, cancellationToken);
+
+    /// <summary>
+    /// Closes an end user (<c>POST /end-users/:endUserId/close</c>). Every balance must be zero (409 <c>WALLET_BALANCE_NOT_ZERO</c>) and
+    /// nothing may be pending (409 <c>WALLET_ENDUSER_PENDING_OPERATIONS</c>); pending rewards are taken back. The key is required.
+    /// </summary>
+    public Task<JsonElement> CloseAsync(string endUserId, string idempotencyKey, string? reason = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("closeEndUser", WalletInvoker.Ids(("endUserId", endUserId)), WalletInvoker.Body(("reason", reason)), null, idempotencyKey, cancellationToken);
+
+    /// <summary>
+    /// Reopens a CLOSED end user, a returning customer (<c>POST /end-users/:endUserId/reopen</c>). <c>externalCustomerId</c> links the
+    /// customer's new number at your business (kept when omitted); when another end user has it the gateway answers 409
+    /// <c>WALLET_ENDUSER_EXISTS</c> with <c>details</c> <c>{ endUserId, status, matchedBy }</c> (in <see cref="LunixiApiException.Response"/>).
+    /// The key is required.
+    /// </summary>
+    public Task<JsonElement> ReopenAsync(string endUserId, string idempotencyKey, string? reason = null, string? externalCustomerId = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("reopenEndUser", WalletInvoker.Ids(("endUserId", endUserId)),
+            WalletInvoker.Body(("reason", reason), ("externalCustomerId", externalCustomerId)), null, idempotencyKey, cancellationToken);
 
     /// <summary>The end user's balances.</summary>
     public Task<JsonElement> GetBalancesAsync(string endUserId, CancellationToken cancellationToken = default)
@@ -442,12 +464,22 @@ public sealed class WalletPaymentsClient
 
     /// <summary>
     /// Asks the buyer (by wallet number or phone) to pay: <c>{ amount, currency, paymentPurpose, basketItems, buyerWalletNo?,
-    /// buyerPhone?, orderRef?, cashierRef?, otpDestination?, otpChannel?, locale?, orderDescription? }</c>; approve with
-    /// <see cref="ApproveAsync"/>. <c>basketItems</c> (1-200 items, <see cref="WalletBasketItemFields"/>) is what the buyer pays
-    /// for; the item prices add up to <c>amount</c>.
+    /// buyerPhone?, orderRef?, cashierRef?, otpDestination?, otpChannel?, locale?, orderDescription?, couponCode?, pointsToUse? }</c>;
+    /// approve with <see cref="ApproveAsync"/>. <c>basketItems</c> (1-200 items, <see cref="WalletBasketItemFields"/>) is what the
+    /// buyer pays for; the item prices add up to <c>amount</c>. <c>couponCode</c> and <c>pointsToUse</c> (positive integer string)
+    /// apply a coupon and loyalty points at payment; the answer adds <c>discountTotal</c>, <c>customerCharge</c> (taken from the
+    /// buyer's balance) and <c>discounts</c>. The business receives the full <c>amount</c>.
     /// </summary>
     public Task<JsonElement> RequestAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
         => invoker.DataAsync("requestPayment", null, request, null, idempotencyKey, cancellationToken);
+
+    /// <summary>
+    /// Coupon / points preview at payment (<c>POST /payments/quote</c>): <c>{ amount, currency, buyerWalletNo?, buyerPhone?,
+    /// couponCode?, pointsToUse? }</c> (omit <c>pointsToUse</c> to read only <c>maxUsablePoints</c>). Returns the coupon discount,
+    /// points used and their value, remaining amount and the most points usable. Reserves nothing; fees and tax are not part of it.
+    /// </summary>
+    public Task<JsonElement> QuoteAsync(object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("quotePaymentDiscount", null, request, null, null, cancellationToken);
 
     /// <summary>Approves a payment request: <c>{ buyerEndUserId, integrityHash, nonce, otpCode?, trustedActionToken? }</c>.</summary>
     public Task<JsonElement> ApproveAsync(string operationId, object request, string idempotencyKey, CancellationToken cancellationToken = default)
@@ -455,13 +487,16 @@ public sealed class WalletPaymentsClient
 
     /// <summary>
     /// Collects with the payment code the buyer shows: <c>{ code, amount, currency, basketItems, orderRef?, paymentPurpose?,
-    /// locale?, orderDescription? }</c>.
+    /// locale?, orderDescription?, couponCode? }</c>. Points are chosen by the customer when creating the code (<c>pointsToUse</c>
+    /// here is refused, 400 <c>WALLET_POINTS_NOT_ACCEPTED</c>); the answer carries <c>discountTotal</c>, <c>customerCharge</c>
+    /// and <c>discounts</c>.
     /// </summary>
     public Task<JsonElement> CollectAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
         => invoker.DataAsync("collectByCode", null, request, null, idempotencyKey, cancellationToken);
 
     /// <summary>
-    /// <c>{ operation, history }</c> of a payment; <c>operation</c> carries the basket (<see cref="WalletBasketItemFields.DetailFields"/>).
+    /// <c>{ operation, history }</c> of a payment; <c>operation</c> carries the basket (<see cref="WalletBasketItemFields.DetailFields"/>)
+    /// and the coupon / points discount (<c>discountAmount</c>, <c>discounts</c>).
     /// </summary>
     public Task<JsonElement> GetAsync(string operationId, CancellationToken cancellationToken = default)
         => invoker.DataAsync("getPayment", WalletInvoker.Ids(("operationId", operationId)), null, null, null, cancellationToken);
@@ -585,7 +620,10 @@ public sealed class WalletRewardsClient
     private readonly WalletInvoker invoker;
     internal WalletRewardsClient(WalletInvoker invoker) => this.invoker = invoker;
 
-    /// <summary>Reward event types defined for your program (<c>GET /reward-event-types</c>). Filters: <c>programId</c>.</summary>
+    /// <summary>
+    /// Reward event types defined for your program (<c>GET /reward-event-types</c>). Filters: <c>programId</c>, <c>status</c>
+    /// (<c>ACTIVE</c>, <c>DISABLED</c>, <c>ARCHIVED</c>; all, archived included, when omitted).
+    /// </summary>
     public Task<LunixiPage> ListEventTypesAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
         => invoker.PageAsync("listRewardEventTypes", null, filters, cancellationToken);
 
@@ -651,11 +689,29 @@ public sealed class WalletRewardsClient
         => invoker.DataAsync("exportRewardGrants", null, null, filters, null, cancellationToken);
 
     /// <summary>
+    /// The unified reward ledger: every reward type (cashback, event, referral, promo credit, coupon, quest, leaderboard, badge) in one
+    /// stream, oldest first, as rows and nextCursor; amounts are minor-unit strings (<c>GET /reward-ledger/export</c>). Filters: <c>from</c>,
+    /// <c>to</c> (window at most 366 days), <c>campaignId</c>, <c>endUserId</c>, <c>types</c> (comma-separated, e.g. <c>CASHBACK,BADGE</c>),
+    /// <c>limit</c> (1-1000), <c>cursor</c>. Permission <c>wallet:report:read</c>.
+    /// </summary>
+    public Task<JsonElement> ExportLedgerAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("exportRewardLedger", null, null, filters, null, cancellationToken);
+
+    /// <summary>
     /// What the end user can earn now (campaigns open to them) (<c>GET /end-users/:endUserId/earn-opportunities</c>). Filters:
     /// <c>programId</c>, <c>language</c> (<c>programId</c> required).
     /// </summary>
     public Task<JsonElement> GetEarnOpportunitiesAsync(string endUserId, IReadOnlyDictionary<string, object?> filters, CancellationToken cancellationToken = default)
         => invoker.DataAsync("getEarnOpportunities", WalletInvoker.Ids(("endUserId", endUserId)), null, filters, null, cancellationToken);
+
+    /// <summary>
+    /// The end user's reward movements (cashback, event reward, referral, promo credit, coupon, quest, leaderboard), newest first
+    /// (<c>GET /end-users/:endUserId/reward-history</c>). Filters: <c>language</c>, <c>limit</c> (1-100), <c>cursor</c>, <c>kinds</c>
+    /// (comma-separated, e.g. <c>CASHBACK,EVENT,REFERRAL</c>; at most 10). Items carry <c>rewardKind</c>, <c>amountMinor</c>, <c>asset</c>,
+    /// <c>status</c>, <c>campaignId</c>, <c>campaignName</c>, <c>title</c>, <c>description</c>. Permission <c>wallet:enduser:read</c>.
+    /// </summary>
+    public Task<LunixiPage> ListHistoryAsync(string endUserId, IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listEndUserRewardHistory", WalletInvoker.Ids(("endUserId", endUserId)), filters, cancellationToken);
 }
 
 /// <summary>Promo credit: grant a campaign credit to an end user, list and reverse it. Reached as <c>client.Wallet.PromoCredits</c>.</summary>
@@ -682,6 +738,71 @@ public sealed class WalletPromoCreditsClient
 }
 
 /// <summary>
+/// Customer groups (segments): list groups and members, add or remove up to 1000 customers per request on a manually managed group.
+/// Permissions <c>wallet:segment:read</c> / <c>wallet:segment:write</c>. Reached as <c>client.Wallet.Segments</c>.
+/// </summary>
+public sealed class WalletSegmentsClient
+{
+    private readonly WalletInvoker invoker;
+    internal WalletSegmentsClient(WalletInvoker invoker) => this.invoker = invoker;
+
+    /// <summary>Customer groups (<c>GET /segments</c>). Filter: <c>programId</c>.</summary>
+    public Task<LunixiPage> ListAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listSegments", null, filters, cancellationToken);
+
+    /// <summary>Members of a group, cursor paged (<c>GET /segments/:segmentId/members</c>). Filters: <c>limit</c> (1-200), <c>cursor</c>.</summary>
+    public Task<LunixiPage> ListMembersAsync(string segmentId, IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listSegmentMembers", WalletInvoker.Ids(("segmentId", segmentId)), filters, cancellationToken);
+
+    /// <summary>
+    /// Adds customers to a manually managed group (<c>POST /segments/:segmentId/members</c>). Body: <c>endUserIds</c> (1-1000), <c>reason</c>
+    /// (3-400 characters). Row results <c>ADDED</c>, <c>ALREADY_MEMBER</c>, <c>NOT_FOUND</c>. The Idempotency-Key is required.
+    /// </summary>
+    public Task<JsonElement> AddMembersAsync(string segmentId, object request, string idempotencyKey, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("addSegmentMembers", WalletInvoker.Ids(("segmentId", segmentId)), request, null, idempotencyKey, cancellationToken);
+
+    /// <summary>
+    /// Removes customers from a manually managed group (<c>POST /segments/:segmentId/members/remove</c>). Body: <c>endUserIds</c> (1-1000),
+    /// <c>reason</c>. Row results <c>REMOVED</c>, <c>NOT_MEMBER</c>. The Idempotency-Key is required.
+    /// </summary>
+    public Task<JsonElement> RemoveMembersAsync(string segmentId, object request, string idempotencyKey, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("removeSegmentMembers", WalletInvoker.Ids(("segmentId", segmentId)), request, null, idempotencyKey, cancellationToken);
+}
+
+/// <summary>
+/// Loyalty of an end user: points, points about to expire, tier and distance to the next tier, badges, the points ledger, and converting
+/// points into balance on the customer's own wallet account. Permissions <c>wallet:loyalty:read</c> / <c>wallet:loyalty:redeem</c>. Reached
+/// as <c>client.Wallet.Loyalty</c>.
+/// </summary>
+public sealed class WalletLoyaltyClient
+{
+    private readonly WalletInvoker invoker;
+    internal WalletLoyaltyClient(WalletInvoker invoker) => this.invoker = invoker;
+
+    /// <summary>
+    /// Points balance per loyalty program with the points expiring soon, tier with <c>nextTier</c>, and badges
+    /// (<c>GET /end-users/:endUserId/loyalty</c>). Filters: <c>loyaltyProgramId</c>, <c>expiringWithinDays</c> (1-366, default 30).
+    /// </summary>
+    public Task<JsonElement> GetSummaryAsync(string endUserId, IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("getLoyaltySummary", WalletInvoker.Ids(("endUserId", endUserId)), null, filters, null, cancellationToken);
+
+    /// <summary>
+    /// Points movements, newest first (<c>GET /end-users/:endUserId/loyalty/ledger</c>). Filters: <c>loyaltyProgramId</c> (required when
+    /// there are several loyalty programs), <c>limit</c> (1-200), <c>cursor</c>.
+    /// </summary>
+    public Task<LunixiPage> ListLedgerAsync(string endUserId, IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.PageAsync("listLoyaltyLedger", WalletInvoker.Ids(("endUserId", endUserId)), filters, cancellationToken);
+
+    /// <summary>
+    /// Converts points into balance on the customer's own wallet account, at the program's rate
+    /// (<c>POST /end-users/:endUserId/loyalty/redeem</c>). Body: <c>loyaltyProgramId</c>, <c>walletAccountId</c>, <c>points</c> (positive
+    /// integer string). The Idempotency-Key is required.
+    /// </summary>
+    public Task<JsonElement> RedeemAsync(string endUserId, object request, string idempotencyKey, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("redeemLoyaltyPoints", WalletInvoker.Ids(("endUserId", endUserId)), request, null, idempotencyKey, cancellationToken);
+}
+
+/// <summary>
 /// Referrals (invite and earn): referral codes, invites, attaching a referee, funnel and lists. Reached as <c>client.Wallet.Referrals</c>.
 /// </summary>
 public sealed class WalletReferralsClient
@@ -701,12 +822,19 @@ public sealed class WalletReferralsClient
         => invoker.DataAsync("setCustomReferralCode", WalletInvoker.Ids(("endUserId", endUserId)), request, null, null, cancellationToken);
 
     /// <summary>
-    /// The end user's referral summary (code, invites, rewards) (<c>GET /end-users/:endUserId/referral</c>). Filters: <c>language</c>.
+    /// The end user's referral summary (code, invites, rewards) (<c>GET /end-users/:endUserId/referral</c>). <c>rewardAvailable</c>: the
+    /// referral campaign is live and its budget is not used up. Filters: <c>language</c>.
     /// </summary>
     public Task<JsonElement> GetSummaryAsync(string endUserId, IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
         => invoker.DataAsync("getEndUserReferral", WalletInvoker.Ids(("endUserId", endUserId)), null, filters, null, cancellationToken);
 
-    /// <summary>Invites a phone number on behalf of the end user (<c>POST /end-users/:endUserId/referral-invites</c>). Body: <c>phone</c>.</summary>
+    /// <summary>
+    /// Invites a phone number on behalf of the end user (<c>POST /end-users/:endUserId/referral-invites</c>). Body: <c>phone</c>; optional
+    /// <c>sendSms</c> (<c>true</c>: Lunixi sends the invite SMS with the SMS provider your business set up in the panel; without one, 422
+    /// and no invite is recorded) and <c>language</c> (of the SMS text). The answer carries <c>invite</c> and <c>smsStatus</c> (null without
+    /// <c>sendSms</c>, else <c>QUEUED</c>; the outcome arrives as <c>wallet.referral.invite_sms_sent</c> /
+    /// <c>wallet.referral.invite_sms_failed</c>).
+    /// </summary>
     public Task<JsonElement> CreateInviteAsync(string endUserId, object request, CancellationToken cancellationToken = default)
         => invoker.DataAsync("createReferralInvite", WalletInvoker.Ids(("endUserId", endUserId)), request, null, null, cancellationToken);
 
@@ -930,6 +1058,14 @@ public sealed class WalletCampaignsClient
         => invoker.DataAsync("setCampaignStatus", WalletInvoker.Ids(("campaignId", campaignId)), request, null, null, cancellationToken);
 
     /// <summary>
+    /// Resumes a paused campaign on its approved version, PAUSED to ACTIVE (<c>POST /campaigns/:campaignId/resume</c>); not a new go-live,
+    /// which stays four-eyes. Refused when the end date has passed (409 <c>WALLET_CAMPAIGN_ENDS_AT_PASSED</c>) or the budget is used up
+    /// (409 <c>WALLET_CAMPAIGN_BUDGET_EXHAUSTED</c>).
+    /// </summary>
+    public Task<JsonElement> ResumeAsync(string campaignId, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("resumeCampaign", WalletInvoker.Ids(("campaignId", campaignId)), null, null, null, cancellationToken);
+
+    /// <summary>
     /// Replaces what the customer sees (displayMetadata) (<c>PUT /campaigns/:campaignId/display</c>). Body: <c>displayMetadata</c>.
     /// </summary>
     public Task<JsonElement> UpdateDisplayAsync(string campaignId, object request, CancellationToken cancellationToken = default)
@@ -941,6 +1077,14 @@ public sealed class WalletCampaignsClient
     /// </summary>
     public Task<JsonElement> UpdateEngagementSettingsAsync(string campaignId, object? request = null, CancellationToken cancellationToken = default)
         => invoker.DataAsync("updateCampaignEngagementSettings", WalletInvoker.Ids(("campaignId", campaignId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Turns payment-time use of a coupon campaign's coupons on or off, also on a live campaign (<c>PUT /campaigns/:campaignId/coupon-payment</c>).
+    /// Body: <c>usableAtPayment</c> (bool); optional <c>minPaymentAmountMinor</c> (positive integer string, only when on; omitted = no
+    /// minimum). Turning it on needs a cash reward and a named payer account. The answer carries <c>campaign</c> and <c>couponPayment</c>.
+    /// </summary>
+    public Task<JsonElement> UpdateCouponPaymentSettingsAsync(string campaignId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("updateCampaignCouponPaymentSettings", WalletInvoker.Ids(("campaignId", campaignId)), request, null, null, cancellationToken);
 
     /// <summary>
     /// Asks the funding business to approve a business-funded campaign with a one-time code (answer: masked target) (<c>POST
@@ -985,6 +1129,48 @@ public sealed class WalletCampaignsClient
     /// <summary>Engagement report of a campaign (<c>GET /campaigns/:campaignId/engagement-report</c>). Filters: <c>from</c>, <c>to</c>.</summary>
     public Task<JsonElement> GetEngagementReportAsync(string campaignId, IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
         => invoker.DataAsync("getCampaignEngagementReport", WalletInvoker.Ids(("campaignId", campaignId)), null, filters, null, cancellationToken);
+
+    /// <summary>
+    /// Requests a new total budget for a live campaign you fund yourself (not business-funded); another authorised person approves
+    /// it in the panel (<c>POST /campaigns/:campaignId/budget-changes</c>). Body: <c>newBudgetMinor</c> (positive integer string, not
+    /// below spent + reserved), <c>reason</c> (3-400 characters). Returns <c>change</c>.
+    /// </summary>
+    public Task<JsonElement> RequestBudgetChangeAsync(string campaignId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("requestCampaignBudgetChange", WalletInvoker.Ids(("campaignId", campaignId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Budget change requests of a campaign and their decisions, newest first, as <c>changes</c>
+    /// (<c>GET /campaigns/:campaignId/budget-changes</c>). Filters: <c>status</c> (PENDING, APPLIED, REJECTED, CANCELLED),
+    /// <c>limit</c> (1-100, default 20).
+    /// </summary>
+    public Task<JsonElement> ListBudgetChangesAsync(string campaignId, IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("listCampaignBudgetChanges", WalletInvoker.Ids(("campaignId", campaignId)), null, filters, null, cancellationToken);
+
+    /// <summary>
+    /// The campaign announcement: <c>announcement</c> (null without one) and <c>editable</c> (<c>GET /campaigns/:campaignId/announcement</c>).
+    /// </summary>
+    public Task<JsonElement> GetAnnouncementAsync(string campaignId, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("getCampaignAnnouncement", WalletInvoker.Ids(("campaignId", campaignId)), null, null, null, cancellationToken);
+
+    /// <summary>
+    /// Saves the announcement sent once when the campaign first goes live; only before that (<c>PUT /campaigns/:campaignId/announcement</c>).
+    /// Body: <c>channels</c> (1-3 of IN_APP, EMAIL, SMS), <c>audience</c> (CAMPAIGN_ELIGIBLE or SEGMENT), <c>segmentId</c> (required with
+    /// SEGMENT), <c>title</c> (1-160, one line), <c>body</c> (1-4000; at most 320 with SMS), optional <c>sendAt</c>
+    /// (ISO 8601 with a time zone; sent at the later of first go-live and <c>sendAt</c>).
+    /// </summary>
+    public Task<JsonElement> SetAnnouncementAsync(string campaignId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("setCampaignAnnouncement", WalletInvoker.Ids(("campaignId", campaignId)), request, null, null, cancellationToken);
+
+    /// <summary>Removes the announcement; only before the campaign first goes live (<c>DELETE /campaigns/:campaignId/announcement</c>).</summary>
+    public Task<JsonElement> RemoveAnnouncementAsync(string campaignId, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("removeCampaignAnnouncement", WalletInvoker.Ids(("campaignId", campaignId)), null, null, null, cancellationToken);
+
+    /// <summary>
+    /// How many consenting customers the announcement would reach now: <c>recipients</c>, <c>byChannel</c>, <c>scanned</c>,
+    /// <c>capped</c>. Same body as <see cref="SetAnnouncementAsync"/>; saves nothing (<c>POST /campaigns/:campaignId/announcement/preview</c>).
+    /// </summary>
+    public Task<JsonElement> PreviewAnnouncementAsync(string campaignId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("previewCampaignAnnouncement", WalletInvoker.Ids(("campaignId", campaignId)), request, null, null, cancellationToken);
 }
 
 /// <summary>

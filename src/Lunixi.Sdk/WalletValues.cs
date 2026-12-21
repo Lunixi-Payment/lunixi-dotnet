@@ -567,6 +567,8 @@ public static class WalletRoutes
             ["getEndUserByExternalId"] = Get("/end-users/by-external/:externalCustomerId").WithQuery("programId"),
             ["getEndUser"] = Get("/end-users/:endUserId"),
             ["freezeEndUser"] = Post("/end-users/:endUserId/freeze").Keyed().WithOptional("reason"),
+            ["closeEndUser"] = Post("/end-users/:endUserId/close").Keyed().WithOptional("reason"),
+            ["reopenEndUser"] = Post("/end-users/:endUserId/reopen").Keyed().WithOptional("reason", "externalCustomerId"),
             ["getBalances"] = Get("/end-users/:endUserId/balances"),
             ["getKycLevel"] = Get("/end-users/:endUserId/kyc-level"),
             ["updateKycLevel"] = Put("/end-users/:endUserId/kyc-level").Keyed().WithRequired("kycLevel", "sourceRef")
@@ -623,9 +625,12 @@ public static class WalletRoutes
             ["agentTopup"] = Post("/agent-topups").Keyed().WithRequired("agentId", "creditWalletAccountId", "amount", "currency"),
 
             ["requestPayment"] = Post("/payments/buy").Keyed().WithRequired("amount", "currency", "paymentPurpose", "basketItems")
-                .WithOptional("buyerWalletNo", "buyerPhone", "orderRef", "cashierRef", "otpDestination", "otpChannel", "locale", "orderDescription"),
+                .WithOptional("buyerWalletNo", "buyerPhone", "orderRef", "cashierRef", "otpDestination", "otpChannel", "locale", "orderDescription", "couponCode", "pointsToUse"),
+            // Coupon / points preview at payment: reserves nothing; fees and tax are not part of it.
+            ["quotePaymentDiscount"] = Post("/payments/quote").WithRequired("amount", "currency").WithOptional("buyerWalletNo", "buyerPhone", "couponCode", "pointsToUse"),
             ["approvePayment"] = Post("/payments/:operationId/approve").Keyed().WithRequired("buyerEndUserId", "integrityHash", "nonce").WithOptional(CompleteOptional),
-            ["collectByCode"] = Post("/collect").Keyed().WithRequired("code", "amount", "currency", "basketItems").WithOptional("orderRef", "paymentPurpose", "locale", "orderDescription"),
+            // No pointsToUse: the customer attaches points to the payment code in the app (400 WALLET_POINTS_NOT_ACCEPTED).
+            ["collectByCode"] = Post("/collect").Keyed().WithRequired("code", "amount", "currency", "basketItems").WithOptional("orderRef", "paymentPurpose", "locale", "orderDescription", "couponCode"),
             ["getPayment"] = Get("/payments/:operationId"),
             ["refundPayment"] = Post("/payments/:operationId/refund").Keyed().WithOptional("amount", "currency", "orderRef", "reason", "items"),
             ["getBusinessCommission"] = Get("/business-accounts/:businessAccountId/commission"),
@@ -650,7 +655,7 @@ public static class WalletRoutes
             ["retryFailedBulkPayout"] = Post("/bulk-payouts/:batchId/retry-failed"),
 
             // Event rewards (reads and event reports).
-            ["listRewardEventTypes"] = Get("/reward-event-types").WithQuery("programId"),
+            ["listRewardEventTypes"] = Get("/reward-event-types").WithQuery("programId", "status"),
             ["submitRewardEvent"] = Post("/reward-events")
                 .WithRequired("programId", "eventTypeCode", "eventId", "endUserId", "occurredAt")
                 .WithOptional("attributes", "triggeringOperationId", "deviceRef", "attestation"),
@@ -666,6 +671,8 @@ public static class WalletRoutes
             ["exportRewardGrants"] = Get("/reward-grants/export").WithQuery("from", "to", "campaignId", "limit", "cursor"),
             ["getEarnOpportunities"] = Get("/end-users/:endUserId/earn-opportunities")
                 .WithQuery("programId", "language").WithRequiredQuery("programId"),
+            ["listEndUserRewardHistory"] = Get("/end-users/:endUserId/reward-history")
+                .WithQuery("language", "limit", "cursor", "kinds"),
 
             // Promo credit, granted from a campaign budget.
             ["grantPromoCredit"] = Post("/promo-credits").Keyed()
@@ -673,11 +680,27 @@ public static class WalletRoutes
             ["listPromoCredits"] = Get("/promo-credits").WithQuery("campaignId", "endUserId", "status", "limit"),
             ["reversePromoCredit"] = Post("/promo-credits/:promoCreditId/reverse").WithOptional("reason"),
 
+            // Unified reward ledger: every reward type in one stream; types comma-separated.
+            ["exportRewardLedger"] = Get("/reward-ledger/export").WithQuery("from", "to", "campaignId", "endUserId", "types", "limit", "cursor"),
+
+            // Customer groups (segments): lists, members, bulk add / remove on a manual group.
+            ["listSegments"] = Get("/segments").WithQuery("programId"),
+            ["listSegmentMembers"] = Get("/segments/:segmentId/members").WithQuery("limit", "cursor"),
+            ["addSegmentMembers"] = Post("/segments/:segmentId/members").Keyed().WithRequired("endUserIds", "reason"),
+            ["removeSegmentMembers"] = Post("/segments/:segmentId/members/remove").Keyed().WithRequired("endUserIds", "reason"),
+
+            // Loyalty: summary (points, expiring points, tier, badges), points ledger, redeem.
+            ["getLoyaltySummary"] = Get("/end-users/:endUserId/loyalty").WithQuery("loyaltyProgramId", "expiringWithinDays"),
+            ["listLoyaltyLedger"] = Get("/end-users/:endUserId/loyalty/ledger").WithQuery("loyaltyProgramId", "limit", "cursor"),
+            ["redeemLoyaltyPoints"] = Post("/end-users/:endUserId/loyalty/redeem").Keyed()
+                .WithRequired("loyaltyProgramId", "walletAccountId", "points"),
+
             // Referrals (invite and earn).
             ["getOrCreateReferralCode"] = Post("/end-users/:endUserId/referral-code"),
             ["setCustomReferralCode"] = Put("/end-users/:endUserId/referral-code").WithRequired("referralCode").WithOptional("campaignId"),
             ["getEndUserReferral"] = Get("/end-users/:endUserId/referral").WithQuery("language"),
-            ["createReferralInvite"] = Post("/end-users/:endUserId/referral-invites").WithRequired("phone"),
+            ["createReferralInvite"] = Post("/end-users/:endUserId/referral-invites").WithRequired("phone")
+                .WithOptional("sendSms", "language"),
             ["listReferralInvites"] = Get("/end-users/:endUserId/referral-invites").WithQuery("limit"),
             ["validateReferralCode"] = Get("/referral-codes/:code").WithQuery("programId", "language").WithRequiredQuery("programId"),
             ["attachReferral"] = Post("/referrals/attach")
@@ -729,9 +752,12 @@ public static class WalletRoutes
                 .WithOptional("ruleSet", "calculatorType", "calculatorParams", "rewardConfig"),
             ["submitCampaignVersion"] = Post("/campaign-versions/:versionId/submit"),
             ["setCampaignStatus"] = Post("/campaigns/:campaignId/status").WithRequired("targetStatus"),
+            ["resumeCampaign"] = Post("/campaigns/:campaignId/resume"),
             ["updateCampaignDisplay"] = Put("/campaigns/:campaignId/display").WithRequired("displayMetadata"),
             ["updateCampaignEngagementSettings"] = Put("/campaigns/:campaignId/engagement-settings")
                 .WithOptional("rewardType", "rewardOptions", "variants"),
+            ["updateCampaignCouponPaymentSettings"] = Put("/campaigns/:campaignId/coupon-payment")
+                .WithRequired("usableAtPayment").WithOptional("minPaymentAmountMinor"),
             ["requestSponsorActivation"] = Post("/campaign-versions/:versionId/sponsor-activation"),
             ["resendSponsorCode"] = Post("/sponsor-requests/:requestId/resend"),
             ["confirmSponsorCode"] = Post("/sponsor-requests/:requestId/confirm").WithRequired("code"),
@@ -740,6 +766,14 @@ public static class WalletRoutes
             ["increaseSponsorBudget"] = Post("/campaigns/:campaignId/sponsor-budget/increase").WithRequired("newTotalBudgetMinor"),
             ["decreaseSponsorBudget"] = Post("/campaigns/:campaignId/sponsor-budget/decrease").WithRequired("newTotalBudgetMinor"),
             ["getCampaignEngagementReport"] = Get("/campaigns/:campaignId/engagement-report").WithQuery("from", "to"),
+            // Budget change of a live campaign you fund yourself (not business-funded); another person approves it in the panel.
+            ["requestCampaignBudgetChange"] = Post("/campaigns/:campaignId/budget-changes").WithRequired("newBudgetMinor", "reason"),
+            ["listCampaignBudgetChanges"] = Get("/campaigns/:campaignId/budget-changes").WithQuery("status", "limit"),
+            // Campaign announcement: sent once when the campaign first goes live; changeable only before that.
+            ["getCampaignAnnouncement"] = Get("/campaigns/:campaignId/announcement"),
+            ["setCampaignAnnouncement"] = Put("/campaigns/:campaignId/announcement").WithRequired("channels", "audience", "title", "body").WithOptional("segmentId", "sendAt"),
+            ["removeCampaignAnnouncement"] = LunixiRoute.Delete(Base + "/campaigns/:campaignId/announcement"),
+            ["previewCampaignAnnouncement"] = Post("/campaigns/:campaignId/announcement/preview").WithRequired("channels", "audience", "title", "body").WithOptional("segmentId", "sendAt"),
 
             // Top-up by open banking / request-to-pay / shopping loan (method); the loan steps follow the operation the
             // method top-up returned.
