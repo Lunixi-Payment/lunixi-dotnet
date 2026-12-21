@@ -670,7 +670,7 @@ public static class WalletRoutes
             ["listRewardGrants"] = Get("/reward-grants").WithQuery("campaignId", "endUserId", "status", "sourceKind", "limit"),
             ["exportRewardGrants"] = Get("/reward-grants/export").WithQuery("from", "to", "campaignId", "limit", "cursor"),
             ["getEarnOpportunities"] = Get("/end-users/:endUserId/earn-opportunities")
-                .WithQuery("programId", "language").WithRequiredQuery("programId"),
+                .WithQuery("programId", "language", "merchantId").WithRequiredQuery("programId"),
             ["listEndUserRewardHistory"] = Get("/end-users/:endUserId/reward-history")
                 .WithQuery("language", "limit", "cursor", "kinds"),
 
@@ -740,10 +740,10 @@ public static class WalletRoutes
             ["createCampaignFromTemplate"] = Post("/campaign-templates/campaigns")
                 .WithRequired("templateKey", "programId", "name", "asset", "rewardQuantity")
                 .WithOptional("eventTypeCode", "minAmountMinor", "rewardType", "rewardOptions", "payerType", "payerAccountRef", "totalBudgetMinor", "startsAt", "endsAt", "displayMetadata", "refereeRewardQuantity", "bonusQuantity", "tierEveryN"),
-            ["listCampaigns"] = Get("/campaigns").WithQuery("programId", "kind"),
+            ["listCampaigns"] = Get("/campaigns").WithQuery("programId", "kind", "merchantId"),
             ["createCampaign"] = Post("/campaigns")
                 .WithRequired("programId", "name", "asset")
-                .WithOptional("payerType", "payerAccountRef", "accrualTiming", "accrualDelayDays", "startsAt", "endsAt", "stackable", "priority", "exclusiveGroup", "perOperationCapMinor", "minTransactionAmountMinor", "totalBudgetMinor", "perUserCapMinor", "displayMetadata", "ruleSet", "calculatorType", "calculatorParams", "kind", "rewardForm", "rewardTransferable", "rewardExpiryDays", "rewardConfig", "rewardLimits", "reviewTimeoutHours", "reviewTimeoutAction", "budgetAlertPercent", "paidRewardOnReversal", "rewardType", "rewardOptions", "variants"),
+                .WithOptional("payerType", "payerAccountRef", "accrualTiming", "accrualDelayDays", "startsAt", "endsAt", "stackable", "priority", "exclusiveGroup", "perOperationCapMinor", "minTransactionAmountMinor", "totalBudgetMinor", "perUserCapMinor", "displayMetadata", "ruleSet", "calculatorType", "calculatorParams", "kind", "rewardForm", "rewardTransferable", "rewardExpiryDays", "rewardConfig", "rewardLimits", "reviewTimeoutHours", "reviewTimeoutAction", "budgetAlertPercent", "paidRewardOnReversal", "rewardType", "rewardOptions", "variants", "ownerMerchantId"),
             ["getCampaign"] = Get("/campaigns/:campaignId"),
             ["copyCampaign"] = Post("/campaigns/:campaignId/copy").WithOptional("name", "startsAt", "endsAt"),
             ["createCampaignVersion"] = Post("/campaigns/:campaignId/versions")

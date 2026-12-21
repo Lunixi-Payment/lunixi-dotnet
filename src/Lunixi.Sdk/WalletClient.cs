@@ -699,7 +699,7 @@ public sealed class WalletRewardsClient
 
     /// <summary>
     /// What the end user can earn now (campaigns open to them) (<c>GET /end-users/:endUserId/earn-opportunities</c>). Filters:
-    /// <c>programId</c>, <c>language</c> (<c>programId</c> required).
+    /// <c>programId</c>, <c>language</c>, <c>merchantId</c> (only campaigns at this business) (<c>programId</c> required).
     /// </summary>
     public Task<JsonElement> GetEarnOpportunitiesAsync(string endUserId, IReadOnlyDictionary<string, object?> filters, CancellationToken cancellationToken = default)
         => invoker.DataAsync("getEarnOpportunities", WalletInvoker.Ids(("endUserId", endUserId)), null, filters, null, cancellationToken);
