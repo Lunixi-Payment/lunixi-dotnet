@@ -138,7 +138,9 @@ public sealed class WalletEndUsersClient
 
     /// <summary>
     /// Creates an end user and their default wallet: <c>{ programId, accountType, phone, externalCustomerId?, kycRef?,
-    /// kycLevelCache?, displayName?, corporateAccountId?, defaultCurrency?, customerContact? }</c>. <c>customerContact: { email }</c>
+    /// kycLevelCache?, displayName?, corporateAccountId?, defaultCurrency?, customerContact? }</c>. <c>phone</c> is required for
+    /// PERSONAL; a BUSINESS end user may be opened without it, then <c>externalCustomerId</c> is required, <c>phoneMasked</c> is
+    /// null and the wallet cannot be found by phone. <c>customerContact: { email }</c>
     /// pins the address the customer session code goes to (it cannot be changed through the API later; another address is 409
     /// <c>WALLET_CUSTOMER_CONTACT_PINNED</c>); it requires <c>externalCustomerId</c> and <c>accountType</c> PERSONAL, and the
     /// answer then adds <c>customerContact</c> and <c>enrollment</c> (<see cref="WalletCustomerEnrollmentStatuses"/>).
@@ -329,6 +331,25 @@ public sealed class WalletTransfersClient
     public Task<JsonElement> CompleteW2WAsync(string operationId, object request, string idempotencyKey, CancellationToken cancellationToken = default)
         => invoker.CompleteAsync("completeW2W", operationId, request, idempotencyKey, cancellationToken);
 
+    /// <summary>
+    /// Sends the code of a wallet-to-wallet transfer again: <c>{ endUserId, otpDestination?, locale? }</c> (no Idempotency-Key).
+    /// Only for a transfer started with the merchant API that is still waiting for the code; the channel and the destination stay
+    /// as on the first send. Refused before <c>resendAvailableAt</c> and after the most sends; the previous code stops working.
+    /// Returns <c>operationId</c>, <c>otpChannel</c>, <c>destinationMasked</c>, <c>expiresAt</c>, <c>resendAvailableAt</c>.
+    /// </summary>
+    public Task<JsonElement> ResendW2WOtpAsync(string operationId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("resendW2WOtp", WalletInvoker.Ids(("operationId", operationId)), request, null, null, cancellationToken);
+
+    /// <summary>
+    /// Cancels a wallet-to-wallet transfer: <c>{ endUserId }</c> (no Idempotency-Key). Only for a transfer started with the merchant
+    /// API that is not completed (<c>INITIALIZED</c>, <c>CHALLENGED</c>); a completed or held one is refused
+    /// (<c>WALLET_OPERATION_STATE_INVALID</c>). The transfer becomes <c>FAILED</c> (<c>failureCode</c>
+    /// <c>WALLET_TRANSFER_CANCELLED</c>), the reserved limit is released and <c>wallet.transfer.failed</c> is sent; no money moves.
+    /// A repeat returns the same answer: <c>operationId</c>, <c>status</c>, <c>failureCode</c>.
+    /// </summary>
+    public Task<JsonElement> CancelW2WAsync(string operationId, object request, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("cancelW2W", WalletInvoker.Ids(("operationId", operationId)), request, null, null, cancellationToken);
+
     /// <summary>Quotes a transfer to an IBAN: <c>{ endUserId, sourceWalletAccountId, beneficiaryName, iban, amount, currency, bankCode?, paymentPurpose? }</c>.</summary>
     public Task<JsonElement> QuoteW2IbanAsync(object request, CancellationToken cancellationToken = default)
         => invoker.DataAsync("quoteW2Iban", null, request, null, null, cancellationToken);
@@ -371,7 +392,7 @@ public sealed class WalletOperationsClient
     private readonly WalletInvoker invoker;
     internal WalletOperationsClient(WalletInvoker invoker) => this.invoker = invoker;
 
-    /// <summary>Operations; filters <c>endUserId</c>, <c>walletAccountId</c>, <c>status</c>, <c>operationType</c>, <c>destinationWalletAccountId</c>, <c>participantWalletAccountId</c> (source OR destination account, one cursor), <c>limit</c>, <c>cursor</c>.</summary>
+    /// <summary>Operations; filters <c>endUserId</c>, <c>walletAccountId</c>, <c>status</c>, <c>operationType</c>, <c>destinationWalletAccountId</c>, <c>participantWalletAccountId</c> (source OR destination account, one cursor), <c>createdFrom</c> (inclusive) / <c>createdTo</c> (exclusive) ISO 8601, <c>orderRefPrefix</c> (case-sensitive, at most 128), <c>idempotencyKey</c> (the exact key of the request that opened the operation; an empty list: none yet, the request may still be running), <c>limit</c>, <c>cursor</c>.</summary>
     public Task<LunixiPage> ListAsync(IReadOnlyDictionary<string, object?>? filters = null, CancellationToken cancellationToken = default)
         => invoker.PageAsync("listOperations", null, filters, cancellationToken);
 
@@ -472,6 +493,17 @@ public sealed class WalletPaymentsClient
     /// </summary>
     public Task<JsonElement> RequestAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
         => invoker.DataAsync("requestPayment", null, request, null, idempotencyKey, cancellationToken);
+
+    /// <summary>
+    /// Platform payment (<c>POST /payments/platform/buy</c>, key permission <c>wallet:payment:platform</c>): asks the buyer to pay
+    /// any business wallet of the program, named by the business's own customer id: <c>{ amount, currency, paymentPurpose,
+    /// basketItems, businessExternalCustomerId, buyerExternalCustomerId?, buyerWalletNo?, buyerPhone?, orderRef?, otpDestination?,
+    /// otpChannel?, locale?, orderDescription?, couponCode?, pointsToUse? }</c> (no <c>cashierRef</c>). Same answer as
+    /// <see cref="RequestAsync"/>; approve with <see cref="ApproveAsync"/>. With this permission <see cref="RefundAsync"/> works only
+    /// on payments started here.
+    /// </summary>
+    public Task<JsonElement> PlatformBuyAsync(object request, string idempotencyKey, CancellationToken cancellationToken = default)
+        => invoker.DataAsync("requestPlatformPayment", null, request, null, idempotencyKey, cancellationToken);
 
     /// <summary>
     /// Coupon / points preview at payment (<c>POST /payments/quote</c>): <c>{ amount, currency, buyerWalletNo?, buyerPhone?,
@@ -1253,7 +1285,22 @@ internal sealed class WalletInvoker
         if (WalletRoutes.NestedFields.TryGetValue(routeName, out var nested))
             plain[nested.Field] = Rows(plain[nested.Field], nested, $"{routeName}.{nested.Field}");
         if (plain.ContainsKey("customerContact")) plain["customerContact"] = CustomerContact(routeName, plain);
+        if (routeName == "createEndUser") EndUserPhone(routeName, plain);
         return plain;
+    }
+
+    /// <summary>
+    /// <c>phone</c> is required for PERSONAL. A BUSINESS end user may be opened without it; then <c>externalCustomerId</c> is
+    /// required (the wallet cannot be found by phone).
+    /// </summary>
+    private static void EndUserPhone(string routeName, JsonObject plain)
+    {
+        if (!string.IsNullOrWhiteSpace(RouteRequest.Text(plain["phone"]))) return;
+        var accountType = RouteRequest.Text(plain["accountType"]);
+        if (accountType != WalletAccountTypes.Business)
+            throw new LunixiConfigurationException($"{routeName} requires phone for accountType {accountType}.");
+        if (string.IsNullOrWhiteSpace(RouteRequest.Text(plain["externalCustomerId"])))
+            throw new LunixiConfigurationException($"{routeName} requires externalCustomerId for a BUSINESS end user without phone.");
     }
 
     /// <summary>

@@ -84,6 +84,40 @@ public class WalletClientTests
     }
 
     [Fact]
+    public async Task ABusinessEndUserWithoutPhoneCancelAndOperationLookupFilters()
+    {
+        var (client, requests) = RecordingClient.Create(_ => FakeHandler.Json("{\"data\":{\"operationId\":\"op_1\",\"status\":\"FAILED\",\"failureCode\":\"WALLET_TRANSFER_CANCELLED\"}}"));
+        using (client)
+        {
+            var wallet = client.Wallet;
+            await wallet.EndUsers.CreateAsync(new { programId = "pr_1", accountType = WalletAccountTypes.Business, externalCustomerId = "biz-1" }, "end-user-create-0002");
+            var cancelled = await wallet.Transfers.CancelW2WAsync("op_1", new { endUserId = "eu_1" });
+            await wallet.Operations.ListAsync(new Dictionary<string, object?>
+            {
+                ["createdFrom"] = "2026-12-22T00:00:00Z",
+                ["orderRefPrefix"] = "TABLE-12-",
+                ["idempotencyKey"] = "ord-1",
+            });
+
+            Assert.Equal("{\"programId\":\"pr_1\",\"accountType\":\"BUSINESS\",\"externalCustomerId\":\"biz-1\"}", requests[0].Body);
+            Assert.Equal("WALLET_TRANSFER_CANCELLED", cancelled.GetProperty("failureCode").GetString());
+            Assert.Equal("/api/v1/wallet/transfers/w2w/op_1/cancel", requests[1].PathAndQuery);
+            Assert.Null(requests[1].IdempotencyKey);
+            Assert.Equal("{\"endUserId\":\"eu_1\"}", requests[1].Body);
+            var query = Uri.UnescapeDataString(requests[2].PathAndQuery);
+            Assert.Contains("createdFrom=2026-12-22T00:00:00Z", query);
+            Assert.Contains("orderRefPrefix=TABLE-12-", query);
+            Assert.Contains("idempotencyKey=ord-1", query);
+
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => wallet.EndUsers.CreateAsync(
+                new { programId = "pr_1", accountType = WalletAccountTypes.Personal, externalCustomerId = "cust-1" }, "end-user-create-0003"));
+            await Assert.ThrowsAsync<LunixiConfigurationException>(() => wallet.EndUsers.CreateAsync(
+                new { programId = "pr_1", accountType = WalletAccountTypes.Business }, "end-user-create-0004"));
+            Assert.Equal(3, requests.Count);
+        }
+    }
+
+    [Fact]
     public async Task InvalidCallsFailBeforeSending()
     {
         var (client, requests) = RecordingClient.Create(_ => FakeHandler.Json());
@@ -151,7 +185,7 @@ public class WalletClientTests
     [Fact]
     public void TheRouteTableKeepsTheNodeOrderAndKeyRules()
     {
-        Assert.Equal(148, WalletRoutes.All.Count);
+        Assert.Equal(151, WalletRoutes.All.Count);
         Assert.Equal("ping", WalletRoutes.All.Keys.First());
         Assert.Equal("revokeCustomerSession", WalletRoutes.All.Keys.Last());
         Assert.True(WalletRoutes.All["completeBankWithdrawal"].IdempotencyKey);

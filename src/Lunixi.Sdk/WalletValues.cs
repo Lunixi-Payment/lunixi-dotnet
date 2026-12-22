@@ -560,8 +560,9 @@ public static class WalletRoutes
             ["listMyPrograms"] = Get("/programs/me"),
             ["setCollectionAnchor"] = Put("/programs/:programId/collection-anchor").WithOptional("collectionEndUserId", "reason", "expectedVersion"),
 
-            ["createEndUser"] = Post("/end-users").Keyed().WithRequired("programId", "accountType", "phone")
-                .WithOptional("externalCustomerId", "kycRef", "kycLevelCache", "displayName", "corporateAccountId", "defaultCurrency", "customerContact",
+            // phone: required for PERSONAL; a BUSINESS end user without it needs externalCustomerId.
+            ["createEndUser"] = Post("/end-users").Keyed().WithRequired("programId", "accountType")
+                .WithOptional("phone", "externalCustomerId", "kycRef", "kycLevelCache", "displayName", "corporateAccountId", "defaultCurrency", "customerContact",
                     "referralCode", "deviceRef"),
             ["listEndUsers"] = Get("/end-users").WithQuery(Paged("programId", "accountType", "status", "corporateAccountId", "merchantCategoryState")),
             ["getEndUserByExternalId"] = Get("/end-users/by-external/:externalCustomerId").WithQuery("programId"),
@@ -600,6 +601,9 @@ public static class WalletRoutes
             ["initiateW2W"] = Post("/transfers/w2w").Keyed().WithRequired("endUserId", "sourceWalletAccountId", "amount", "currency")
                 .WithOptional("destinationWalletNo", "destinationPhone", "paymentPurpose", "scheduleVersionId", "feeQuoteToken", "otpDestination", "otpChannel", "locale"),
             ["completeW2W"] = Post("/transfers/w2w/:operationId/complete").Keyed().WithRequired(CompleteRequired).WithOptional(CompleteOptional),
+            // Sends the code again: merchant-API transfers waiting for the code only; no key.
+            ["resendW2WOtp"] = Post("/transfers/w2w/:operationId/otp/resend").WithRequired("endUserId").WithOptional("otpDestination", "locale"),
+            ["cancelW2W"] = Post("/transfers/w2w/:operationId/cancel").WithRequired("endUserId"),
 
             ["quoteW2Iban"] = Post("/transfers/w2iban/quote").WithRequired(IbanRequired).WithOptional("bankCode", "paymentPurpose"),
             ["initiateW2Iban"] = Post("/transfers/w2iban").Keyed().WithRequired(IbanRequired).WithOptional(IbanInitiateOptional),
@@ -610,7 +614,8 @@ public static class WalletRoutes
             ["completeBankWithdrawal"] = Post("/withdrawals/bank/:operationId/complete").Keyed().WithRequired(CompleteRequired).WithOptional(CompleteOptional),
             ["getWithdrawal"] = Get("/withdrawals/:operationId"),
 
-            ["listOperations"] = Get("/operations").WithQuery(Paged("endUserId", "walletAccountId", "status", "operationType", "destinationWalletAccountId", "participantWalletAccountId")),
+            ["listOperations"] = Get("/operations").WithQuery(Paged("endUserId", "walletAccountId", "status", "operationType", "destinationWalletAccountId", "participantWalletAccountId",
+                "createdFrom", "createdTo", "orderRefPrefix", "idempotencyKey")),
             ["getOperation"] = Get("/operations/:operationId"),
             ["getOperationReceipt"] = Get("/operations/:operationId/receipt"),
 
@@ -626,6 +631,9 @@ public static class WalletRoutes
 
             ["requestPayment"] = Post("/payments/buy").Keyed().WithRequired("amount", "currency", "paymentPurpose", "basketItems")
                 .WithOptional("buyerWalletNo", "buyerPhone", "orderRef", "cashierRef", "otpDestination", "otpChannel", "locale", "orderDescription", "couponCode", "pointsToUse"),
+            // Platform payment (wallet:payment:platform): no cashierRef, no businessAccountId.
+            ["requestPlatformPayment"] = Post("/payments/platform/buy").Keyed().WithRequired("amount", "currency", "paymentPurpose", "basketItems", "businessExternalCustomerId")
+                .WithOptional("buyerWalletNo", "buyerPhone", "buyerExternalCustomerId", "orderRef", "otpDestination", "otpChannel", "locale", "orderDescription", "couponCode", "pointsToUse"),
             // Coupon / points preview at payment: reserves nothing; fees and tax are not part of it.
             ["quotePaymentDiscount"] = Post("/payments/quote").WithRequired("amount", "currency").WithOptional("buyerWalletNo", "buyerPhone", "couponCode", "pointsToUse"),
             ["approvePayment"] = Post("/payments/:operationId/approve").Keyed().WithRequired("buyerEndUserId", "integrityHash", "nonce").WithOptional(CompleteOptional),

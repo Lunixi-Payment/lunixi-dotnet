@@ -129,7 +129,7 @@ public class WalletCustomerSessionTests
     public void TheCustomerSessionRoutesMatchTheContract()
     {
         var routes = WalletRoutes.All;
-        Assert.Equal(148, routes.Count);
+        Assert.Equal(151, routes.Count);
         Assert.Equal("revokeCustomerSession", routes.Keys.Last());
         var start = routes["startCustomerSession"];
         Assert.Equal("POST /api/v1/wallet/customer-sessions", start.ToString());
